@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!--
+      High-precision 4-blade pinwheel fan + bold geometric A/C emblem.
+      Scaled to 86% around center (54, 54) with slight upward optical balance
+      so all edges sit comfortably inside circular, squircle, and rounded-square masks.
+    -->
+    <group
+        android:pivotX="54"
+        android:pivotY="54"
+        android:scaleX="0.86"
+        android:scaleY="0.86"
+        android:translateY="1.2">
+
+        <!-- 4-Blade Swirled Pinwheel Fan -->
+        <path
+            android:fillColor="#FFD4D4D4"
+            android:pathData="M54,42.5 C51.2,40.5 47.0,39.0 43.2,39.2 C39.5,39.4 37.5,36.8 38.2,33.0 C38.9,29.1 42.6,26.6 46.8,27.2 C51.2,27.8 53.6,32.0 54.0,37.8 Z" />
+        <path
+            android:fillColor="#FFD4D4D4"
+            android:pathData="M54,42.5 C56.0,39.7 57.5,35.5 57.3,31.7 C57.1,28.0 59.7,26.0 63.5,26.7 C67.4,27.4 69.9,31.1 69.3,35.3 C68.7,39.7 64.5,42.1 58.7,42.5 Z" />
+        <path
+            android:fillColor="#FFD4D4D4"
+            android:pathData="M54,42.5 C56.8,44.5 61.0,46.0 64.8,45.8 C68.5,45.6 70.5,48.2 69.8,52.0 C69.1,55.9 65.4,58.4 61.2,57.8 C56.8,57.2 54.4,53.0 54.0,47.2 Z" />
+        <path
+            android:fillColor="#FFD4D4D4"
+            android:pathData="M54,42.5 C52.0,45.3 50.5,49.5 50.7,53.3 C50.9,57.0 48.3,59.0 44.5,58.3 C40.6,57.6 38.1,53.9 38.7,49.7 C39.3,45.3 43.5,42.9 49.3,42.5 Z" />
+        <path
+            android:fillColor="#FFD4D4D4"
+            android:pathData="M54,37.2 A5.3,5.3 0 1,1 53.99,37.2 Z" />
+
+        <!-- Bold Geometric "A" -->
+        <path
+            android:fillColor="#FFD4D4D4"
+            android:fillType="evenOdd"
+            android:pathData="M36.0,63.0 L42.0,63.0 C44.4,63.0 46.0,64.6 46.0,67.0 L46.0,78.0 L41.5,78.0 L41.5,74.2 L36.5,74.2 L36.5,78.0 L32.0,78.0 L32.0,67.0 C32.0,64.6 33.6,63.0 36.0,63.0 Z M36.5,67.0 L36.5,70.4 L41.5,70.4 L41.5,67.0 Z" />
+
+        <!-- Bold Forward Slash "/" -->
+        <path
+            android:fillColor="#FFD4D4D4"
+            android:pathData="M54.6,63.0 L59.0,63.0 L53.4,78.0 L49.0,78.0 Z" />
+
+        <!-- Bold Geometric "C" -->
+        <path
+            android:fillColor="#FFD4D4D4"
+            android:pathData="M66.2,63.0 L76.0,63.0 L76.0,67.1 L66.7,67.1 L66.7,73.9 L76.0,73.9 L76.0,78.0 L66.2,78.0 C63.7,78.0 62.0,76.3 62.0,73.8 L62.0,67.2 C62.0,64.7 63.7,63.0 66.2,63.0 Z" />
+    </group>
+</vector>

@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Layer 1: Full-perimeter diagonal (135°) shining border with subtle emerald accent when AC is ON -->
+    <item>
+        <shape android:shape="rectangle">
+            <corners android:radius="@dimen/widget_outer_radius" />
+            <gradient
+                android:angle="135"
+                android:centerColor="#6622C55E"
+                android:endColor="#B8FFFFFF"
+                android:startColor="#D9FFFFFF"
+                android:type="linear" />
+        </shape>
+    </item>
+
+    <!-- Layer 2: Cross-diagonal (45°) corner sheen illuminating top-right & bottom-left corners -->
+    <item>
+        <shape android:shape="rectangle">
+            <corners android:radius="@dimen/widget_outer_radius" />
+            <gradient
+                android:angle="45"
+                android:centerColor="#00FFFFFF"
+                android:endColor="#994ADE80"
+                android:startColor="#99FFFFFF"
+                android:type="linear" />
+        </shape>
+    </item>
+
+    <!-- Layer 3: Inner OLED obsidian surface inset by 1.5dp with matching corner radius -->
+    <item
+        android:bottom="1.5dp"
+        android:left="1.5dp"
+        android:right="1.5dp"
+        android:top="1.5dp">
+        <shape android:shape="rectangle">
+            <corners android:radius="@dimen/widget_outer_radius" />
+            <gradient
+                android:angle="315"
+                android:centerColor="#FF070807"
+                android:endColor="#FF0B110D"
+                android:startColor="#FF0F1411"
+                android:type="linear" />
+        </shape>
+    </item>
+</layer-list>

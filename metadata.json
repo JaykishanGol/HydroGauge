@@ -1,0 +1,6 @@
+{
+  "name": "Croma AC",
+  "description": "Native OLED remote controller and Jetpack Glance home screen widget for the ESP32 Croma 7-in-1 Inverter AC controller.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

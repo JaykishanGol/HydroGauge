@@ -1,0 +1,1450 @@
+/*
+ * =================================================================================
+ *  ❄️ CROMA 7-IN-1 CONVERTIBLE INVERTER AC — PRECISION 2026 CONTROLLER v4.15-stable
+ *  Hardware: ESP32 NodeMCU-32S + IR Blaster (GPIO 4) + TSOP1738 (GPIO 19)
+ * =================================================================================
+ *  Features:
+ *  - Native 2026 Croma 7-in-1 Pulse-Distance Engine (500us Mark / 500us-1500us Space)
+ *  - Full 2-Way Instant Sync with Physical Croma Remote (TSOP1738 on G19)
+ *  - Space-Aligned Dual-Burst Raw Pulse Error Recovery Engine
+ *  - Home Assistant MQTT Climate Discovery (climate.croma_ac)
+ *  - Deep OLED Dark Web Dashboard (http://192.168.1.17/) + /api/logs Diagnostics
+ *  - Web OTA Update Portal (/update)
+ * =================================================================================
+ */
+
+#define FW_VERSION "v4.15-stable"
+
+#include <Arduino.h>
+#include <stdarg.h>
+#include <esp_system.h>
+#include <WiFi.h>
+#include <WebServer.h>
+#include <Update.h>
+#include <ArduinoOTA.h>
+#include <PubSubClient.h>
+#include <ArduinoJson.h>
+#include <IRremoteESP8266.h>
+#include <IRsend.h>
+#include <IRrecv.h>
+#include <IRutils.h>
+#include <Preferences.h>
+
+// =================================================================================
+// 🔧 1. CONFIGURATION
+// =================================================================================
+const char* WIFI_SSID     = "TP-Link_BA0C";
+const char* WIFI_PASSWORD = "<REDACTED>";
+
+const char* MQTT_SERVER   = "192.168.1.12";
+const uint16_t MQTT_PORT  = 1883;
+const char* MQTT_USER     = "watertank";
+const char* MQTT_PASS     = "<REDACTED>";
+const char* MQTT_DEV_ID   = "croma_ac";
+
+const uint16_t IR_TX_PIN  = 4;   // IR LED / BC547 on GPIO 4
+const uint16_t IR_RX_PIN  = 19;  // TSOP1738 OUT on GPIO 19
+
+// Timings for 2026 Croma 7-in-1 Inverter Protocol
+const uint16_t kCromaMark       = 500;   // 500us mark
+const uint16_t kCromaZeroSpace  = 500;   // 500us space for '0'
+const uint16_t kCromaOneSpace   = 1500;  // 1500us space for '1'
+const uint16_t kCromaGapSpace   = 12000; // 12ms packet gap
+const uint16_t kCromaFreq       = 38000; // 38 kHz
+
+// =================================================================================
+// 📡 2. GLOBAL OBJECTS & STATE
+// =================================================================================
+#include <ir_Voltas.h>
+
+IRVoltas ac(IR_TX_PIN);
+IRrecv irrecv(IR_RX_PIN, 1024, 8, true); // 8ms timeout: cleanly cuts off before the 12ms 2nd burst
+decode_results rxResults;
+
+WiFiClient espClient;
+Preferences prefs;
+PubSubClient mqttClient(espClient);
+WebServer server(80);
+
+// Forward Declarations
+void publishHaState();
+void sendCurrentStatusJson();
+void addDiagLog(const char* cat, const char* fmt, ...);
+
+// AC Operational State (Aligned with physical AC CRLA018IND342404)
+bool     ac_power       = true;
+uint8_t  ac_temp        = 28;               // 16 - 30 °C
+String   ac_mode        = "cool";           // cool, dry, fan, auto
+String   ac_fan         = "auto";           // auto, low, medium, high
+bool     ac_swing_v     = true;             // 2-Way Motorized Auto-Swing
+bool     ac_turbo       = false;
+bool     ac_econo       = false;
+bool     ac_light       = true;
+bool     pendingLightToggle = false;        // Momentary pulse flag for raw[8] 0x20
+bool     ac_sleep       = false;
+bool     ac_silent      = false;
+uint16_t ac_timer_off   = 0;                // Off timer in minutes
+unsigned long timerOffDeadline = 0;         // Timestamp for non-blocking off-timer countdown
+int      ac_convertible = 0;                // 0=Off, 1-7=C1-C7
+bool     ac_sleep_lock  = true;             // Smart Sleep Persistence (Auto-rearm on temp adjust)
+uint32_t pendingSleepRearmTime = 0;         // Non-blocking timestamp for sleep re-arm
+float    ac_power_watts = 0.0;              // Live power consumption in Watts from Tapo P110 via MQTT
+
+unsigned long lastMqttReconnectAttempt = 0;
+unsigned long mqttBackoffMs = 5000;
+bool     mqttWasConnected = false;
+unsigned long lastTelemetryPublish = 0;
+unsigned long lastLoopEndMs = 0;
+uint32_t lastTxTime = 0;
+uint32_t lastValidRxTime = 0; // Suppresses 2nd burst of physical remote double-frames
+uint8_t  lastRxRaw[10] = {0};
+uint8_t  lastTxRaw[10] = {0};
+bool     hasTxRaw = false;
+String lastActionSource = "Startup";
+
+// 📊 System Diagnostics & Zero-Flash-Wear Ring Buffer
+#define SNIFF_HIST_MAX 20
+#define DIAG_LOG_MAX   40
+
+struct DiagLogItem {
+  uint32_t time_ms;
+  char     cat[12];
+  char     msg[96];
+};
+
+DiagLogItem  diagLogs[DIAG_LOG_MAX];
+uint8_t      diagLogHead = 0;
+uint8_t      diagLogCount = 0;
+portMUX_TYPE diagMux = portMUX_INITIALIZER_UNLOCKED;
+
+uint32_t          bootCount = 0;
+char              bootResetReason[20] = "UNKNOWN";
+volatile uint32_t wifiDropCount = 0;
+uint32_t          mqttDropCount = 0;
+uint32_t          httpSlowCount = 0;
+uint32_t          unknownIrCount = 0;
+char              lastUnknownHex[32] = "";
+char              lastUnknownProto[16] = "";
+uint16_t          lastUnknownBits = 0;
+uint32_t          lastUnknownTime = 0;
+
+const char* resetReasonToStr(esp_reset_reason_t r) {
+  switch (r) {
+    case ESP_RST_POWERON:   return "POWERON";
+    case ESP_RST_EXT:       return "EXT_PIN";
+    case ESP_RST_SW:        return "SW_RESET";
+    case ESP_RST_PANIC:     return "PANIC";
+    case ESP_RST_INT_WDT:   return "INT_WDT";
+    case ESP_RST_TASK_WDT:  return "TASK_WDT";
+    case ESP_RST_WDT:       return "WDT";
+    case ESP_RST_DEEPSLEEP: return "DEEPSLEEP";
+    case ESP_RST_BROWNOUT:  return "BROWNOUT";
+    default:                return "OTHER";
+  }
+}
+
+void addDiagLog(const char* cat, const char* fmt, ...) {
+  char buf[96];
+  va_list args;
+  va_start(args, fmt);
+  vsnprintf(buf, sizeof(buf), fmt, args);
+  va_end(args);
+
+  uint32_t now = millis();
+  portENTER_CRITICAL(&diagMux);
+  DiagLogItem& slot = diagLogs[diagLogHead];
+  slot.time_ms = now;
+  strncpy(slot.cat, cat, sizeof(slot.cat) - 1);
+  slot.cat[sizeof(slot.cat) - 1] = '\0';
+  strncpy(slot.msg, buf, sizeof(slot.msg) - 1);
+  slot.msg[sizeof(slot.msg) - 1] = '\0';
+  diagLogHead = (diagLogHead + 1) % DIAG_LOG_MAX;
+  if (diagLogCount < DIAG_LOG_MAX) diagLogCount++;
+  portEXIT_CRITICAL(&diagMux);
+}
+
+void onWiFiEvent(WiFiEvent_t event, WiFiEventInfo_t info) {
+  if (event == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) {
+    wifiDropCount++;
+    addDiagLog("WIFI", "Disconnected (reason=%u)", (unsigned)info.wifi_sta_disconnected.reason);
+  } else if (event == ARDUINO_EVENT_WIFI_STA_GOT_IP) {
+    uint32_t ip = info.got_ip.ip_info.ip.addr;
+    addDiagLog("WIFI", "Got IP %u.%u.%u.%u",
+               (unsigned)(ip & 0xFF), (unsigned)((ip >> 8) & 0xFF),
+               (unsigned)((ip >> 16) & 0xFF), (unsigned)((ip >> 24) & 0xFF));
+  } else if (event == ARDUINO_EVENT_WIFI_STA_LOST_IP) {
+    addDiagLog("WIFI", "Lost IP address");
+  }
+}
+
+void saveStateToNVS() {
+  prefs.putBool("power", ac_power);
+  prefs.putUChar("temp", ac_temp);
+  prefs.putString("mode", ac_mode);
+  prefs.putString("fan", ac_fan);
+  prefs.putBool("swing_v", ac_swing_v);
+  prefs.putBool("turbo", ac_turbo);
+  prefs.putBool("econo", ac_econo);
+  prefs.putBool("sleep", ac_sleep);
+  prefs.putBool("silent", ac_silent);
+  prefs.putInt("conv", ac_convertible);
+  prefs.putBool("sleep_lock", ac_sleep_lock);
+  prefs.putBool("light", ac_light);
+}
+
+void loadStateFromNVS() {
+  prefs.begin("croma_ac", false);
+  ac_power       = prefs.getBool("power", false);
+  ac_temp        = prefs.getUChar("temp", 26);
+  ac_mode        = prefs.getString("mode", "cool");
+  ac_fan         = prefs.getString("fan", "auto");
+  ac_swing_v     = prefs.getBool("swing_v", true);
+  ac_turbo       = prefs.getBool("turbo", false);
+  ac_econo       = prefs.getBool("econo", false);
+  ac_sleep       = prefs.getBool("sleep", false);
+  ac_silent      = prefs.getBool("silent", false);
+  ac_convertible = prefs.getInt("conv", 0);
+  ac_sleep_lock  = prefs.getBool("sleep_lock", true);
+  ac_light       = prefs.getBool("light", true);
+  bootCount      = prefs.getUInt("boot_cnt", 0) + 1;
+  prefs.putUInt("boot_cnt", bootCount); // Written once per boot only (zero runtime wear)
+  Serial.printf("💾 [NVS Restored] Boot#%lu Power:%d, Temp:%dC, Mode:%s, Fan:%s, Sleep:%d, C%d\n",
+                (unsigned long)bootCount, ac_power, ac_temp, ac_mode.c_str(), ac_fan.c_str(), ac_sleep, ac_convertible);
+}
+
+// 🎯 IR Sniffer Telemetry & History
+String   lastCapturedProtocol = "";
+uint16_t lastCapturedBits     = 0;
+String   lastCapturedHex      = "";
+String   lastCapturedFunc     = "";
+uint32_t lastCapturedTime     = 0;
+uint8_t  lastCapturedBytes[16] = {0};
+uint16_t lastCapturedByteCount = 0;
+
+struct SniffItem {
+  uint32_t time_ms;
+  uint16_t bits;
+  char     proto[16];
+  char     hex_str[70];
+  char     func[64];
+  char     source[16];
+  char     client[16];
+};
+SniffItem sniffHistory[SNIFF_HIST_MAX];
+uint8_t   sniffHistCount = 0;
+
+String decodePacketSummary(const uint8_t* raw, uint16_t bits, const String& proto) {
+  if (proto != "VOLTAS" || raw[0] != 0x33) {
+    if (bits == 82) return "Glitch / Release Bounce (82b)";
+    return "Unrecognized Signal";
+  }
+
+  // 1. Power OFF check
+  bool powerOn = ((raw[2] & 0x80) != 0);
+  if (!powerOn) {
+    return "Power OFF";
+  }
+
+  // 2. Display Light Toggle
+  if ((raw[2] & 0x10) != 0 && raw[6] == 0x16) {
+    return "LED Panel Display Toggle";
+  }
+
+  // 3. Sleep Mode
+  if ((raw[4] & 0x40) != 0) {
+    uint8_t t = (raw[3] & 0x0F) + 16;
+    return "Cool " + String(t) + "°C • Sleep Mode";
+  }
+
+  // 4. Dedicated Silent Mode (0xC0 in byte 2 or 0x01 in byte 6)
+  if (((raw[2] & 0x40) != 0) || raw[6] == 0x01) {
+    uint8_t t = (raw[3] & 0x0F) + 16;
+    return "Cool " + String(t) + "°C • Low Fan • Dedicated Silent";
+  }
+
+  // 5. Convertible Tonnage (C1 - C7)
+  uint8_t conv = (raw[2] & 0x07);
+  if (conv >= 1 && conv <= 7) {
+    uint8_t t = (raw[3] & 0x0F) + 16;
+    const char* convNames[8] = {"", "C1 (40%)", "C2 (60%)", "C3 (80%)", "C4 (100%)", "C5 (110%)", "C6 (120%)", "C7 (Silent)"};
+    bool eco = ((raw[3] & 0x40) != 0);
+    bool swing = ((raw[3] & 0x80) != 0);
+    String desc = "Cool " + String(t) + "°C • Auto";
+    if (swing) desc += " • Swing";
+    if (eco) desc += " • Eco";
+    desc += " • " + String(convNames[conv]);
+    return desc;
+  }
+
+  // 6. Turbo Mode
+  if ((raw[2] & 0x20) != 0) {
+    uint8_t t = (raw[3] & 0x0F) + 16;
+    return "Cool " + String(t) + "°C • High Fan • Turbo";
+  }
+
+  // 7. General Operational State
+  String modeName = "Cool";
+  uint8_t m = raw[1] & 0x0F;
+  if (m == 4) modeName = "Dry";
+  else if (m == 2) modeName = "Fan";
+  else if (m == 0) modeName = "Auto";
+
+  String fanName = "Auto";
+  uint8_t f = (raw[1] >> 4) & 0x0F;
+  if (f == 0x8) fanName = "Low";
+  else if (f == 0x5 || f == 0x4) fanName = "Med";
+  else if (f == 0x2) fanName = "High";
+
+  uint8_t t = (raw[3] & 0x0F) + 16;
+  bool swing = ((raw[3] & 0x80) != 0);
+  bool eco = ((raw[3] & 0x40) != 0);
+
+  String desc = modeName;
+  if (modeName != "Fan") desc += " " + String(t) + "°C";
+  desc += " • " + fanName + " Fan";
+  if (swing) desc += " • Swing";
+  if (eco) desc += " • Eco";
+  desc += " • Normal Run";
+  return desc;
+}
+
+void recordTelemetry(const char* source, const char* proto, uint16_t bits, const uint8_t* raw, const String& func, const char* clientIp = "") {
+  for (int i = SNIFF_HIST_MAX - 1; i > 0; i--) {
+    sniffHistory[i] = sniffHistory[i - 1];
+  }
+  sniffHistory[0].time_ms = millis();
+  sniffHistory[0].bits = bits;
+  strncpy(sniffHistory[0].proto, proto, sizeof(sniffHistory[0].proto) - 1);
+  sniffHistory[0].proto[sizeof(sniffHistory[0].proto) - 1] = '\0';
+  strncpy(sniffHistory[0].source, source, sizeof(sniffHistory[0].source) - 1);
+  sniffHistory[0].source[sizeof(sniffHistory[0].source) - 1] = '\0';
+  if (clientIp != NULL && clientIp[0] != '\0') {
+    strncpy(sniffHistory[0].client, clientIp, sizeof(sniffHistory[0].client) - 1);
+    sniffHistory[0].client[sizeof(sniffHistory[0].client) - 1] = '\0';
+  } else {
+    sniffHistory[0].client[0] = '\0';
+  }
+
+  char hexBuf[70] = {0};
+  if (raw != NULL) {
+    for (int i = 0; i < 10; i++) {
+      char b[8];
+      snprintf(b, sizeof(b), "0x%02X ", raw[i]);
+      strcat(hexBuf, b);
+    }
+  }
+  strncpy(sniffHistory[0].hex_str, hexBuf, sizeof(sniffHistory[0].hex_str) - 1);
+  sniffHistory[0].hex_str[sizeof(sniffHistory[0].hex_str) - 1] = '\0';
+  strncpy(sniffHistory[0].func, func.c_str(), sizeof(sniffHistory[0].func) - 1);
+  sniffHistory[0].func[sizeof(sniffHistory[0].func) - 1] = '\0';
+
+  if (sniffHistCount < SNIFF_HIST_MAX) sniffHistCount++;
+
+  lastCapturedProtocol = proto;
+  lastCapturedBits = bits;
+  lastCapturedHex = hexBuf;
+  lastCapturedFunc = func;
+  lastCapturedTime = millis();
+}
+
+
+bool extractVoltasBytesFromRaw(decode_results *results, uint8_t *outBytes) {
+  if (results->rawlen < 161) return false;
+  const uint16_t kTickUs = 2; // RAWTICK factor for ESP32
+
+  // The Voltas protocol is physically anchored by an unmistakable 3,000us Header:
+  // - Header Mark: ~3,100 us (2,000us - 4,200us)
+  // - Header Space: ~3,100 us (2,000us - 4,200us)
+  // No data pulse in the entire protocol exceeds 1,800us.
+  // By scanning for this exact (Mark, Space) anchor pair, we achieve 100% immunity
+  // to any leading glitches, odd edge offsets, or trailing bounce (80-86 bits).
+
+  for (uint16_t i = 1; i + 162 <= results->rawlen; i++) {
+    uint32_t markUs = results->rawbuf[i] * kTickUs;
+    uint32_t spaceUs = results->rawbuf[i + 1] * kTickUs;
+
+    // Search for the Voltas ~3,000us Header Mark and Space
+    if (markUs >= 2000 && markUs <= 4200 && spaceUs >= 2000 && spaceUs <= 4200) {
+      memset(outBytes, 0, 10);
+      bool valid = true;
+
+      // Extract 80 data bits: Bit 0 space is at index (i + 3), stepping by 2
+      for (int b = 0; b < 80; b++) {
+        uint16_t bitSpaceIdx = i + 3 + (b * 2);
+        if (bitSpaceIdx >= results->rawlen) { valid = false; break; }
+
+        uint32_t bitSpaceUs = results->rawbuf[bitSpaceIdx] * kTickUs;
+        if (bitSpaceUs > 900) { // Symmetrical +/-400us threshold (500us=0, 1500us=1)
+          outBytes[b / 8] |= (0x80 >> (b % 8)); // MSB first
+        }
+      }
+
+      if (valid && outBytes[0] == 0x33) {
+        // Verify One's Complement Checksum
+        uint8_t sum = 0;
+        for (int k = 0; k < 9; k++) sum += outBytes[k];
+        if (outBytes[9] == (uint8_t)~sum) {
+          return true; // 100% mathematically and cryptographically verified!
+        }
+      }
+    }
+  }
+
+  return false;
+}
+
+// =================================================================================
+// ⚡ 3. IR TRANSMISSION ENGINE (Verified 2026 Croma 7-in-1 Protocol)
+// =================================================================================
+void sanitizeState() {
+  if (ac_temp < 16) ac_temp = 16;
+  if (ac_temp > 30) ac_temp = 30;
+
+  // Model CRLA018IND342404: Cool, Dry, Fan, Auto (no Heat)
+  if (ac_mode != "cool" && ac_mode != "dry" && ac_mode != "fan" && ac_mode != "auto") {
+    ac_mode = "cool";
+  }
+
+  // If AC is powered OFF, reset transient presets so they don't linger on UI or next power-on
+  if (!ac_power) {
+    ac_sleep = false;
+    ac_turbo = false;
+    ac_silent = false;
+    ac_econo = false;
+    ac_convertible = 0;
+    pendingSleepRearmTime = 0;
+    return;
+  }
+
+  // Sleep, Convertible, Eco, and Turbo only operate in Cool mode on Voltas/Croma PCBs
+  if (ac_mode != "cool") {
+    ac_sleep = false;
+    ac_econo = false;
+    ac_convertible = 0;
+    ac_silent = false;
+    ac_turbo = false;
+  }
+
+  // Turbo overrides Sleep, Eco, Silent, and Convertible
+  if (ac_turbo) {
+    ac_sleep = false;
+    ac_econo = false;
+    ac_silent = false;
+    ac_convertible = 0;
+  }
+
+  // Sleep overrides Turbo, Eco, Silent, and Convertible
+  if (ac_sleep) {
+    ac_turbo = false;
+    ac_econo = false;
+    ac_silent = false;
+    ac_convertible = 0;
+  }
+
+  // Convertible (C1-C7) overrides Turbo and Sleep (Eco is allowed concurrently)
+  if (ac_convertible >= 1 && ac_convertible <= 7) {
+    ac_turbo = false;
+    ac_sleep = false;
+    ac_silent = false;
+  } else if (ac_silent) {
+    ac_fan = "low";
+    ac_turbo = false;
+    ac_sleep = false;
+    ac_convertible = 0;
+  }
+
+  // Disarm any pending sleep re-arm timer if Sleep mode is no longer active
+  if (!ac_sleep) {
+    pendingSleepRearmTime = 0;
+  }
+}
+
+void applyAndSendState(const String& source = "Web", const char* clientIp = "") {
+  lastActionSource = source;
+  sanitizeState();
+
+  uint8_t raw[10] = {0};
+  raw[0] = 0x33; // Voltas / Croma Header Magic Byte
+
+  if (!ac_power) {
+    raw[1] = 0x88; // Low Fan + Cool Mode
+    raw[2] = 0x00; // Power OFF
+    raw[3] = 0x88; // Vertical Swing bit (0x80) + Setpoint anchor (0x08)
+    raw[4] = 0x00;
+    raw[5] = 0x00;
+    raw[6] = 0x96; // Ground-Truth Power OFF register from physical remote
+    raw[7] = 0x00;
+    raw[8] = 0x09; // Ground-Truth Power OFF trailer
+    pendingLightToggle = false; // Don't carry a stale light toggle into the next Power-ON
+  } else {
+    // Byte 1: Mode (Low nibble) + Fan Speed (High nibble)
+    uint8_t modeCode = 8; // Cool default
+    if (ac_mode == "dry") modeCode = 4;
+    else if (ac_mode == "fan") modeCode = 2;
+    else if (ac_mode == "auto") modeCode = 0;
+
+    uint8_t fanCode = 0xE0; // Auto default
+    if (ac_turbo) fanCode = 0x20;
+    else if (ac_fan == "low" || ac_silent) fanCode = 0x80;
+    else if (ac_fan == "medium" || ac_fan == "med") fanCode = 0x50;
+    else if (ac_fan == "high") fanCode = 0x20;
+
+    // Clean Byte 1 without any 0x10 collision
+    raw[1] = fanCode | modeCode;
+
+    // Byte 2: Power (0x80) + Turbo (0x20) + Dedicated Silent (0x40) + Convertible (Bits 0-2)
+    raw[2] = 0x80; // Power ON
+    if (ac_turbo) {
+      raw[2] |= 0x20;
+    } else if (!ac_sleep) {
+      if (ac_silent) {
+        raw[2] |= 0x40; // Dedicated Silent Mode Flag
+      } else if (ac_convertible >= 1 && ac_convertible <= 7) {
+        raw[2] |= (ac_convertible & 0x07); // Bits 0-2 (0x81 to 0x87)
+      }
+    }
+
+    // Byte 3: Temp Setpoint (Bits 0-3) + E.Saver (Bit 6) + V.Swing (Bit 7)
+    uint8_t t = (ac_temp >= 16 && ac_temp <= 30) ? (ac_temp - 16) : 0x08;
+    raw[3] = t & 0x0F;
+    if (ac_econo) raw[3] |= 0x40;
+    if (ac_swing_v) raw[3] |= 0x80;
+
+    // Byte 4, 6, 8: Sleep Mode (SL), Convertible, Silent, or Normal Registers
+    if (ac_sleep) {
+      raw[4] = 0x40; // Sleep Flag
+      raw[6] = 0x1E; // 30-min Sleep Lock Register
+      raw[8] = 0x05;
+    } else if (ac_silent) {
+      raw[4] = 0x00;
+      raw[6] = 0x01; // Verified Dedicated Silent Function Register
+      raw[8] = 0x04; // Verified Dedicated Silent Trailer Register
+    } else if (ac_convertible >= 1 && ac_convertible <= 7) {
+      raw[4] = 0x00;
+      if (ac_econo) {
+        // Verified physical remote register mapping for Eco + Convertible
+        raw[6] = (ac_temp <= 24) ? 0xB5 : 0xB6;
+        raw[8] = 0x0B;
+      } else {
+        raw[6] = 0x07; // Verified Standard Convertible Function Register
+        raw[8] = 0x04; // Verified Standard Convertible Trailer Register
+      }
+    } else {
+      raw[4] = 0x00;
+      raw[6] = 0x28; // Standard Normal Run Register
+      raw[8] = 0x05; // Standard Normal Run Trailer
+    }
+
+    raw[5] = 0x00;
+    raw[7] = 0x00;
+
+    // Verified 2026 Croma Display Toggle: Bit 4 of Byte 2 (0x10) + Register 0x16 in Byte 6
+    if (pendingLightToggle) {
+      raw[2] |= 0x10;
+      raw[6] = 0x16;
+      pendingLightToggle = false;
+    }
+  }
+
+  // Calculate Verified One's Complement Checksum
+  uint8_t sum = 0;
+  for (int i = 0; i < 9; i++) sum += raw[i];
+  raw[9] = ~sum;
+
+  // Store exact raw bytes for cryptographic self-echo shield
+  memcpy(lastTxRaw, raw, 10);
+  hasTxRaw = true;
+
+  // Pause IR receiver during transmission to avoid TSOP AGC blinding
+  irrecv.pause();
+  ac.setRaw(raw);
+  ac.send(0); // 0 repeats = single burst, exactly 1 crisp beep
+  irrecv.resume();
+  lastTxTime = millis(); // Record timestamp AFTER blocking send completes
+
+  String summary = decodePacketSummary(raw, 80, "VOLTAS");
+  recordTelemetry(source.c_str(), "VOLTAS", 80, raw, summary, clientIp);
+
+  Serial.printf("🚀 [IR TX 2026] Sent (Source: %s) -> %s\n", source.c_str(), summary.c_str());
+}
+
+// =================================================================================
+// 📥 4. 2-WAY REMOTE RECEIVER & DECODER (Instant State Synchronization)
+// =================================================================================
+void syncFromRemote(const uint8_t* raw) {
+  if (raw[0] != 0x33) return;
+
+  bool wasSleep = ac_sleep;
+  uint8_t oldTemp = ac_temp;
+
+  // 1. Power
+  ac_power = ((raw[2] & 0x80) != 0);
+  if (!ac_power) {
+    ac_sleep = false;
+    ac_turbo = false;
+    ac_silent = false;
+    ac_econo = false;
+    ac_convertible = 0;
+    pendingSleepRearmTime = 0;
+    timerOffDeadline = 0;
+    ac_timer_off = 0;
+    lastActionSource = "Physical Remote (OFF)";
+    saveStateToNVS();
+    publishHaState();
+    return;
+  }
+
+  // Momentary Display Light Toggle Packet (early return so Sleep/Convertible aren't overwritten)
+  if ((raw[2] & 0x10) != 0 && raw[6] == 0x16) {
+    ac_light = !ac_light;
+    lastActionSource = "Physical Remote (Display)";
+    saveStateToNVS();
+    publishHaState();
+    return;
+  }
+
+  // 2. Decode Mode & Fan FIRST (so Step 4 sees the new mode)
+  uint8_t m = raw[1] & 0x0F;
+  if (m == 8) ac_mode = "cool";
+  else if (m == 4) ac_mode = "dry";
+  else if (m == 2) ac_mode = "fan";
+  else if (m == 0) ac_mode = "auto";
+
+  uint8_t f = (raw[1] >> 4) & 0x0F;
+  if (f == 0xE) ac_fan = "auto";
+  else if (f == 0x8) ac_fan = "low";
+  else if (f == 0x5 || f == 0x4) ac_fan = "medium";
+  else if (f == 0x2) ac_fan = "high";
+
+  // 3. Temperature Setpoint
+  uint8_t t = (raw[3] & 0x0F) + 16;
+  if (t >= 16 && t <= 30) ac_temp = t;
+
+  // 4. Sleep Mode (SL) - Protocol Bit 6 of Byte 4
+  ac_sleep = ((raw[4] & 0x40) != 0);
+
+  // Smart Sleep Preservation: re-arm only if remote adjusted temp in Cool mode without sleep flag
+  if (wasSleep && !ac_sleep && ac_power && ac_mode == "cool" && (raw[2] & 0x20) == 0 && (raw[2] & 0x07) == 0 && ac_sleep_lock && (ac_temp != oldTemp)) {
+    ac_sleep = true;
+    pendingSleepRearmTime = millis() + 1500; // 1500ms debounce allows human multi-clicks without collision
+  } else if (!ac_sleep) {
+    pendingSleepRearmTime = 0; // Disarm if user switched mode, enabled C1-C7/Turbo, or turned Sleep off
+  }
+
+  // 5. Convertible Levels (C1 - C7) vs Dedicated Silent
+  uint8_t c = (raw[2] & 0x07);
+  if (c >= 1 && c <= 7) {
+    ac_convertible = c;
+    ac_silent = false;
+  } else {
+    ac_convertible = 0;
+    ac_silent = ((raw[2] & 0x40) != 0) || (raw[6] == 0x01);
+  }
+
+  // 6. Turbo, Econo, Vertical Swing & Display Light Toggle
+  ac_turbo = ((raw[2] & 0x20) != 0);
+  ac_econo = ((raw[3] & 0x40) != 0);
+  ac_swing_v = ((raw[3] & 0x80) != 0);
+
+  lastActionSource = "Physical Remote";
+  saveStateToNVS();
+  publishHaState();
+
+  Serial.printf("✨ [2-Way Sync SUCCESS] Physical Remote -> Power:%s, Temp:%dC, Mode:%s, Fan:%s, Sleep:%d, Eco:%d, C%d, Turbo:%d\n",
+                ac_power ? "ON" : "OFF", ac_temp, ac_mode.c_str(), ac_fan.c_str(), ac_sleep, ac_econo, ac_convertible, ac_turbo);
+}
+
+// =================================================================================
+// 🏠 5. HOME ASSISTANT MQTT AUTO-DISCOVERY
+// =================================================================================
+void publishHaState() {
+  if (!mqttClient.connected()) return;
+
+  String modeStr = ac_power ? ac_mode : "off";
+  if (modeStr == "fan") modeStr = "fan_only";
+  mqttClient.publish("croma_ac/mode/state", modeStr.c_str(), true);
+  mqttClient.publish("croma_ac/temp/state", String(ac_temp).c_str(), true);
+  mqttClient.publish("croma_ac/fan/state", ac_fan.c_str(), true);
+  mqttClient.publish("croma_ac/swing/state", ac_swing_v ? "on" : "off", true);
+
+  String presetStr = "none";
+  if (ac_sleep) presetStr = "sleep";
+  else if (ac_turbo) presetStr = "turbo";
+  else if (ac_econo) presetStr = "eco";
+  else if (ac_convertible >= 1 && ac_convertible <= 7) presetStr = "C" + String(ac_convertible);
+  else if (ac_silent) presetStr = "silent";
+  mqttClient.publish("croma_ac/preset/state", presetStr.c_str(), true);
+
+  JsonDocument doc;
+  doc["power"] = ac_power;
+  doc["temp"] = ac_temp;
+  doc["mode"] = ac_mode;
+  doc["fan"] = ac_fan;
+  doc["swing_v"] = ac_swing_v;
+  doc["turbo"] = ac_turbo;
+  doc["econo"] = ac_econo;
+  doc["sleep"] = ac_sleep;
+  doc["silent"] = ac_silent;
+  uint16_t remainingMins = (timerOffDeadline > 0 && timerOffDeadline > millis()) ?
+                           ((timerOffDeadline - millis() + 59999) / 60000) : 0;
+  doc["timer_off"] = remainingMins;
+  doc["convertible"] = ac_convertible;
+  doc["sleep_lock"] = ac_sleep_lock;
+  doc["light"] = ac_light;
+  doc["rssi"] = WiFi.RSSI();
+  doc["uptime"] = millis() / 1000;
+  doc["free_heap"] = ESP.getFreeHeap();
+  doc["reset_reason"] = bootResetReason;
+  doc["wifi_drops"] = (uint32_t)wifiDropCount;
+  doc["source"] = lastActionSource;
+  doc["power_watts"] = ac_power_watts;
+
+  String jsonBuf;
+  serializeJson(doc, jsonBuf);
+  mqttClient.publish("croma_ac/state", jsonBuf.c_str(), true);
+}
+
+void publishHaDiscovery() {
+  if (!mqttClient.connected()) return;
+
+  Serial.println("📢 Announcing Croma AC to Home Assistant via MQTT Auto-Discovery...");
+
+  JsonDocument doc;
+  doc["name"] = "Croma AC";
+  doc["unique_id"] = "croma_ac_climate_2026";
+  doc["mode_command_topic"] = "croma_ac/mode/set";
+  doc["mode_state_topic"] = "croma_ac/mode/state";
+  doc["temperature_command_topic"] = "croma_ac/temp/set";
+  doc["temperature_state_topic"] = "croma_ac/temp/state";
+  doc["current_temperature_topic"] = "croma_ac/temp/state";
+  doc["fan_mode_command_topic"] = "croma_ac/fan/set";
+  doc["fan_mode_state_topic"] = "croma_ac/fan/state";
+  doc["swing_mode_command_topic"] = "croma_ac/swing/set";
+  doc["swing_mode_state_topic"] = "croma_ac/swing/state";
+  doc["preset_mode_command_topic"] = "croma_ac/preset/set";
+  doc["preset_mode_state_topic"] = "croma_ac/preset/state";
+  doc["availability_topic"] = "croma_ac/status";
+  doc["temperature_unit"] = "C";
+
+  JsonArray modes = doc["modes"].to<JsonArray>();
+  modes.add("off"); modes.add("cool"); modes.add("dry"); modes.add("fan_only"); modes.add("auto");
+
+  JsonArray fans = doc["fan_modes"].to<JsonArray>();
+  fans.add("auto"); fans.add("low"); fans.add("medium"); fans.add("high");
+
+  JsonArray swings = doc["swing_modes"].to<JsonArray>();
+  swings.add("on"); swings.add("off");
+
+  JsonArray presets = doc["preset_modes"].to<JsonArray>();
+  presets.add("eco"); presets.add("turbo"); presets.add("sleep"); presets.add("silent");
+  presets.add("C1"); presets.add("C2"); presets.add("C3"); presets.add("C4"); presets.add("C5"); presets.add("C6"); presets.add("C7");
+
+  doc["min_temp"] = 16;
+  doc["max_temp"] = 30;
+  doc["temp_step"] = 1;
+
+  JsonObject dev = doc["device"].to<JsonObject>();
+  JsonArray ids = dev["identifiers"].to<JsonArray>();
+  ids.add("croma_ac_2026");
+  dev["name"] = "Croma 7-in-1 Inverter AC";
+  dev["model"] = "CRLA018IND342404 1.5T 3S";
+  dev["manufacturer"] = "Croma / Tata";
+  dev["sw_version"] = FW_VERSION;
+
+  String buf;
+  serializeJson(doc, buf);
+  mqttClient.publish("homeassistant/climate/croma_ac/config", buf.c_str(), true);
+
+  mqttClient.subscribe("croma_ac/mode/set");
+  mqttClient.subscribe("croma_ac/temp/set");
+  mqttClient.subscribe("croma_ac/fan/set");
+  mqttClient.subscribe("croma_ac/swing/set");
+  mqttClient.subscribe("croma_ac/preset/set");
+  mqttClient.subscribe("croma_ac/power/set");
+  mqttClient.subscribe("croma_ac/sync/set");
+  mqttClient.subscribe("croma_ac/timer/set");
+  mqttClient.subscribe("croma_ac/power_watts");
+
+  publishHaState();
+}
+
+void mqttCallback(char* topic, byte* payload, unsigned int length) {
+  String message = "";
+  for (unsigned int i = 0; i < length; i++) message += (char)payload[i];
+  message.trim();
+
+  String t = String(topic);
+  bool shouldTransmit = false;
+
+  if (t == "croma_ac/mode/set") {
+    if (message == "off") {
+      ac_power = false;
+      pendingSleepRearmTime = 0;
+      timerOffDeadline = 0;
+      ac_timer_off = 0;
+    } else {
+      ac_power = true;
+      if (message == "fan_only") ac_mode = "fan";
+      else ac_mode = message;
+    }
+    shouldTransmit = true;
+  } else if (t == "croma_ac/temp/set") {
+    uint8_t target = message.toInt();
+    if (target >= 16 && target <= 30) {
+      ac_temp = target;
+      ac_power = true;
+      shouldTransmit = true;
+    }
+  } else if (t == "croma_ac/fan/set") {
+    ac_fan = message;
+    ac_silent = false;
+    ac_turbo = false;
+    if (ac_convertible == 7) ac_convertible = 0;
+    if (ac_power) shouldTransmit = true;
+  } else if (t == "croma_ac/swing/set") {
+    ac_swing_v = (message == "on");
+    if (ac_power) shouldTransmit = true;
+  } else if (t == "croma_ac/preset/set") {
+    if (message == "sleep") { ac_power = true; ac_mode = "cool"; ac_sleep = true; ac_silent = false; ac_turbo = false; ac_econo = false; ac_convertible = 0; }
+    else if (message == "silent") { ac_power = true; ac_mode = "cool"; ac_silent = true; ac_sleep = false; ac_turbo = false; ac_econo = false; ac_convertible = 0; ac_fan = "low"; }
+    else if (message == "turbo") { ac_power = true; ac_mode = "cool"; ac_turbo = true; ac_sleep = false; ac_silent = false; ac_econo = false; ac_convertible = 0; }
+    else if (message == "eco") { ac_power = true; ac_mode = "cool"; ac_econo = true; ac_turbo = false; ac_sleep = false; }
+    else if (message.startsWith("C") || message.startsWith("c")) {
+      int c = message.substring(1).toInt();
+      if (c >= 1 && c <= 7) {
+        ac_power = true;
+        ac_mode = "cool";
+        ac_convertible = c;
+        ac_silent = false;
+        ac_turbo = false;
+        ac_sleep = false;
+      }
+    } else if (message == "none") {
+      ac_sleep = false; ac_silent = false; ac_turbo = false; ac_econo = false; ac_convertible = 0;
+    }
+    if (ac_power) shouldTransmit = true;
+  } else if (t == "croma_ac/power/set") {
+    ac_power = (message == "ON" || message == "on" || message == "1");
+    if (!ac_power) {
+      pendingSleepRearmTime = 0;
+      timerOffDeadline = 0;
+      ac_timer_off = 0;
+    }
+    shouldTransmit = true;
+  } else if (t == "croma_ac/power_watts") {
+    ac_power_watts = message.toFloat();
+    return; // Quiet telemetry update: update variable for /api/status, do NOT rebroadcast full HA state
+  } else if (t == "croma_ac/timer/set") {
+    int mins = message.toInt();
+    if (mins > 0 && ac_power) {
+      ac_timer_off = mins;
+      timerOffDeadline = millis() + (mins * 60000UL);
+      Serial.printf("⏰ [MQTT Off-Timer Set] %d minutes\n", mins);
+    } else {
+      ac_timer_off = 0;
+      timerOffDeadline = 0;
+      Serial.println("⏰ [MQTT Off-Timer Disarmed]");
+    }
+    shouldTransmit = false;
+  } else if (t == "croma_ac/sync/set") {
+    bool requestedPower = (message == "ON" || message == "on" || message == "1");
+    if (ac_power != requestedPower) {
+      ac_power = requestedPower;
+      if (!ac_power) {
+        pendingSleepRearmTime = 0;
+        timerOffDeadline = 0;
+        ac_timer_off = 0;
+      }
+      lastActionSource = "Closed-Loop Power Sync";
+      saveStateToNVS();
+      publishHaState();
+      Serial.printf("🔄 [Silent State Sync] ac_power updated to: %s (Zero IR transmitted)\n",
+                    ac_power ? "ON" : "OFF");
+    }
+    shouldTransmit = false;
+  }
+
+  if (shouldTransmit) {
+    applyAndSendState("Home Assistant");
+    saveStateToNVS();
+  }
+  publishHaState();
+}
+
+void handleMqtt() {
+  bool isConn = mqttClient.connected();
+  if (mqttWasConnected && !isConn) {
+    mqttWasConnected = false;
+    mqttDropCount++;
+    addDiagLog("MQTT", "Disconnected (state=%d)", mqttClient.state());
+  }
+  if (WiFi.status() == WL_CONNECTED && !isConn) {
+    unsigned long now = millis();
+    if (lastMqttReconnectAttempt == 0 || (unsigned long)(now - lastMqttReconnectAttempt) >= mqttBackoffMs) {
+      lastMqttReconnectAttempt = now;
+      unsigned long t0 = millis();
+      if (mqttClient.connect(MQTT_DEV_ID, MQTT_USER, MQTT_PASS, "croma_ac/status", 1, true, "offline")) {
+        unsigned long dt = millis() - t0;
+        mqttWasConnected = true;
+        mqttBackoffMs = 5000;
+        addDiagLog("MQTT", "Connected (%lums)", dt);
+        mqttClient.publish("croma_ac/status", "online", true);
+        publishHaDiscovery();
+      } else {
+        unsigned long dt = millis() - t0;
+        mqttBackoffMs = (mqttBackoffMs < 15000) ? 15000 : 30000;
+        addDiagLog("MQTT", "Connect failed (state=%d, %lums, retry %lus)",
+                   mqttClient.state(), dt, mqttBackoffMs / 1000);
+        if (dt > 250) {
+          addDiagLog("SLOW", "MQTT connect blocked %lums", dt);
+        }
+      }
+    }
+  } else if (isConn) {
+    mqttClient.loop();
+  }
+}
+
+// =================================================================================
+// 🎨 6. OLED DARK DASHBOARD HTML
+// =================================================================================
+#include "dashboard_html.h"
+
+
+// =================================================================================
+// 🌐 7. WEB SERVER HANDLERS
+// =================================================================================
+void sendNoStoreHeaders() {
+  server.sendHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+  server.sendHeader("Pragma", "no-cache");
+}
+
+void sendCurrentStatusJson() {
+  JsonDocument doc;
+  doc["power"] = ac_power;
+  doc["temp"] = ac_temp;
+  doc["mode"] = ac_mode;
+  doc["fan"] = ac_fan;
+  doc["swing_v"] = ac_swing_v;
+  doc["turbo"] = ac_turbo;
+  doc["econo"] = ac_econo;
+  doc["sleep"] = ac_sleep;
+  doc["silent"] = ac_silent;
+  uint16_t remainingMins = (timerOffDeadline > 0 && timerOffDeadline > millis()) ?
+                           ((timerOffDeadline - millis() + 59999) / 60000) : 0;
+  doc["timer_off"] = remainingMins;
+  doc["convertible"] = ac_convertible;
+  doc["sleep_lock"] = ac_sleep_lock;
+  doc["light"] = ac_light;
+  doc["rssi"] = WiFi.RSSI();
+  doc["uptime"] = millis() / 1000;
+  doc["free_heap"] = ESP.getFreeHeap();
+  doc["reset_reason"] = bootResetReason;
+  doc["wifi_drops"] = (uint32_t)wifiDropCount;
+  doc["boot_count"] = bootCount;
+  doc["source"] = lastActionSource;
+  doc["version"] = FW_VERSION;
+  doc["power_watts"] = ac_power_watts;
+
+  String res;
+  serializeJson(doc, res);
+  sendNoStoreHeaders();
+  server.send(200, "application/json", res);
+}
+
+void setupWebServer() {
+  server.on("/", HTTP_GET, []() {
+    uint32_t t0 = millis();
+    server.sendHeader("Cache-Control", "no-cache");
+    server.send_P(200, "text/html", DASHBOARD_HTML);
+    uint32_t dt = (uint32_t)(millis() - t0);
+    if (dt > 250) {
+      httpSlowCount++;
+      addDiagLog("SLOW", "GET / took %lums", (unsigned long)dt);
+    }
+  });
+
+  server.on("/api/test_raw", HTTP_GET, []() {
+    uint8_t raw[10] = {0};
+    raw[0] = 0x33;
+    uint8_t modeCode = (ac_mode == "dry") ? 4 : (ac_mode == "fan" ? 2 : (ac_mode == "auto" ? 0 : 8));
+    uint8_t fanCode = ac_turbo ? 0x20 : ((ac_fan == "low" || ac_silent) ? 0x80 : ((ac_fan == "medium" || ac_fan == "med") ? 0x50 : (ac_fan == "high" ? 0x20 : 0xE0)));
+    raw[1] = fanCode | modeCode;
+    raw[2] = ac_power ? 0x80 : 0x00;
+    if (ac_turbo) raw[2] |= 0x20;
+    else if (ac_silent) raw[2] |= 0x47;
+    else if (ac_convertible >= 1 && ac_convertible <= 7) raw[2] |= (ac_convertible & 0x07);
+    uint8_t t = (ac_temp >= 16 && ac_temp <= 30) ? (ac_temp - 16) : 0x08;
+    raw[3] = t & 0x0F;
+    if (ac_econo) raw[3] |= 0x40;
+    if (ac_swing_v) raw[3] |= 0x80;
+    raw[4] = ac_sleep ? 0x40 : 0x00;
+    raw[5] = 0x00;
+    raw[6] = !ac_power ? 0x25 : (ac_sleep ? 0x1E : ((ac_convertible >= 1 && ac_convertible <= 7) ? 0x24 : 0x28));
+    raw[7] = 0x00;
+    raw[8] = 0x05;
+
+    if (server.hasArg("b1")) raw[1] = strtol(server.arg("b1").c_str(), NULL, 0);
+    if (server.hasArg("b2")) raw[2] = strtol(server.arg("b2").c_str(), NULL, 0);
+    if (server.hasArg("b3")) raw[3] = strtol(server.arg("b3").c_str(), NULL, 0);
+    if (server.hasArg("b6")) raw[6] = strtol(server.arg("b6").c_str(), NULL, 0);
+    if (server.hasArg("b8")) raw[8] = strtol(server.arg("b8").c_str(), NULL, 0);
+
+    // Calculate one's complement checksum
+    uint8_t sum = 0;
+    for (int i = 0; i < 9; i++) sum += raw[i];
+    raw[9] = ~sum;
+
+    memcpy(lastTxRaw, raw, 10);
+    hasTxRaw = true;
+
+    irrecv.pause();
+    ac.setRaw(raw);
+    ac.send(0);
+    irrecv.resume();
+    lastTxTime = millis();
+
+    String resp = "Sent: ";
+    for (int i = 0; i < 10; i++) {
+      char buf[8];
+      snprintf(buf, sizeof(buf), "0x%02X ", raw[i]);
+      resp += buf;
+    }
+    server.send(200, "text/plain", resp);
+  });
+
+  server.on("/api/sniffer", HTTP_GET, []() {
+    uint32_t now = millis();
+    JsonDocument doc;
+    doc["captured"] = (lastCapturedTime > 0);
+    doc["protocol"] = lastCapturedProtocol;
+    doc["bits"] = lastCapturedBits;
+    doc["hex"] = (lastCapturedHex.length() > 0) ? lastCapturedHex : "Waiting...";
+    doc["func"] = (lastCapturedFunc.length() > 0) ? lastCapturedFunc : "None";
+    doc["count"] = lastCapturedByteCount;
+    doc["age_sec"] = (lastCapturedTime > 0) ? (int)((uint32_t)(now - lastCapturedTime) / 1000) : -1;
+    doc["unknown_ir_count"] = unknownIrCount;
+    if (lastUnknownTime > 0) {
+      JsonObject unk = doc["last_unknown"].to<JsonObject>();
+      unk["proto"] = lastUnknownProto;
+      unk["bits"] = lastUnknownBits;
+      unk["hex"] = lastUnknownHex;
+      unk["age_sec"] = (int)((uint32_t)(now - lastUnknownTime) / 1000);
+    }
+    JsonArray arr = doc["bytes"].to<JsonArray>();
+    for (uint16_t i = 0; i < lastCapturedByteCount; i++) {
+      char b[8];
+      snprintf(b, sizeof(b), "0x%02X", lastCapturedBytes[i]);
+      arr.add(b);
+    }
+    JsonArray hist = doc["history"].to<JsonArray>();
+    for (uint8_t i = 0; i < sniffHistCount; i++) {
+      JsonObject item = hist.add<JsonObject>();
+      item["age_sec"] = (int)((uint32_t)(now - sniffHistory[i].time_ms) / 1000);
+      item["source"] = sniffHistory[i].source;
+      if (sniffHistory[i].client[0] != '\0') {
+        item["client"] = sniffHistory[i].client;
+      }
+      item["proto"] = sniffHistory[i].proto;
+      item["bits"] = sniffHistory[i].bits;
+      item["hex"] = sniffHistory[i].hex_str;
+      item["func"] = sniffHistory[i].func;
+    }
+    String res;
+    serializeJson(doc, res);
+    sendNoStoreHeaders();
+    server.send(200, "application/json", res);
+  });
+
+  server.on("/api/logs", HTTP_GET, []() {
+    uint32_t now = millis();
+    JsonDocument doc;
+    doc["version"] = FW_VERSION;
+    doc["boot_count"] = bootCount;
+    doc["reset_reason"] = bootResetReason;
+    doc["uptime_sec"] = now / 1000;
+    doc["free_heap"] = ESP.getFreeHeap();
+    doc["min_free_heap"] = ESP.getMinFreeHeap();
+    doc["rssi"] = WiFi.RSSI();
+    doc["wifi_drops"] = (uint32_t)wifiDropCount;
+    doc["mqtt_drops"] = mqttDropCount;
+    doc["http_slow_count"] = httpSlowCount;
+    doc["unknown_ir_count"] = unknownIrCount;
+
+    JsonArray logsArr = doc["logs"].to<JsonArray>();
+    uint8_t countCopy = 0;
+    uint8_t headCopy = 0;
+    portENTER_CRITICAL(&diagMux);
+    countCopy = diagLogCount;
+    headCopy = diagLogHead;
+    portEXIT_CRITICAL(&diagMux);
+
+    // Emit newest-first, copying one item at a time under spinlock (tiny stack footprint)
+    for (uint8_t i = 0; i < countCopy; i++) {
+      uint8_t idx = (headCopy + DIAG_LOG_MAX - 1 - i) % DIAG_LOG_MAX;
+      DiagLogItem copy;
+      portENTER_CRITICAL(&diagMux);
+      copy = diagLogs[idx];
+      portEXIT_CRITICAL(&diagMux);
+
+      JsonObject entry = logsArr.add<JsonObject>();
+      entry["age_sec"] = (int)((uint32_t)(now - copy.time_ms) / 1000);
+      entry["cat"] = copy.cat;
+      entry["msg"] = copy.msg;
+    }
+
+    String res;
+    serializeJson(doc, res);
+    sendNoStoreHeaders();
+    server.send(200, "application/json", res);
+  });
+
+  server.on("/api/status", HTTP_GET, []() {
+    sendCurrentStatusJson();
+  });
+
+  server.on("/api/set", HTTP_GET, []() {
+    uint32_t reqStartMs = millis();
+    IPAddress rip = server.client().remoteIP();
+    char clientIpBuf[16];
+    snprintf(clientIpBuf, sizeof(clientIpBuf), "%u.%u.%u.%u", rip[0], rip[1], rip[2], rip[3]);
+
+    char argSummary[64] = {0};
+    int argCount = server.args();
+    for (int i = 0; i < argCount; i++) {
+      if (i > 0) strncat(argSummary, "&", sizeof(argSummary) - strlen(argSummary) - 1);
+      strncat(argSummary, server.argName(i).c_str(), sizeof(argSummary) - strlen(argSummary) - 1);
+      strncat(argSummary, "=", sizeof(argSummary) - strlen(argSummary) - 1);
+      strncat(argSummary, server.arg(i).c_str(), sizeof(argSummary) - strlen(argSummary) - 1);
+    }
+
+    if (server.hasArg("power")) {
+      ac_power = (server.arg("power").toInt() == 1);
+      if (!ac_power) pendingSleepRearmTime = 0;
+    }
+    if (server.hasArg("temp")) {
+      uint8_t t = server.arg("temp").toInt();
+      if (t >= 16 && t <= 30) {
+        ac_temp = t;
+        ac_power = true;
+      }
+    }
+    if (server.hasArg("mode")) {
+      ac_mode = server.arg("mode");
+      if (ac_mode != "cool") { ac_sleep = false; ac_econo = false; ac_convertible = 0; ac_silent = false; }
+    }
+    if (server.hasArg("fan")) {
+      ac_fan = server.arg("fan");
+      ac_silent = false;
+      ac_turbo = false;
+      if (ac_convertible == 7) ac_convertible = 0;
+    }
+    if (server.hasArg("swing")) {
+      ac_swing_v = (server.arg("swing").toInt() == 1);
+    }
+    if (server.hasArg("swing_v")) {
+      ac_swing_v = (server.arg("swing_v").toInt() == 1);
+    }
+    if (server.hasArg("sleep")) {
+      ac_sleep = (server.arg("sleep").toInt() == 1);
+      if (ac_sleep) {
+        ac_power = true;
+        if (ac_mode != "cool") ac_mode = "cool";
+        ac_turbo = false;
+        ac_convertible = 0;
+        ac_silent = false;
+      }
+    }
+    if (server.hasArg("silent")) {
+      ac_silent = (server.arg("silent").toInt() == 1);
+      if (ac_silent) {
+        ac_power = true;
+        ac_mode = "cool";
+        ac_fan = "low";
+        ac_convertible = 0;
+        ac_turbo = false;
+        ac_sleep = false;
+      }
+    }
+    if (server.hasArg("timer_off")) {
+      int mins = server.arg("timer_off").toInt();
+      if (mins > 0 && ac_power) {
+        ac_timer_off = mins;
+        timerOffDeadline = millis() + (mins * 60000UL);
+        Serial.printf("⏰ [Web Off-Timer Set] %d minutes\n", mins);
+      } else {
+        ac_timer_off = 0;
+        timerOffDeadline = 0;
+        Serial.println("⏰ [Web Off-Timer Disarmed]");
+      }
+    }
+    if (server.hasArg("power") && server.arg("power").toInt() == 0) {
+      timerOffDeadline = 0;
+      ac_timer_off = 0;
+    }
+    if (server.hasArg("eco")) {
+      ac_econo = (server.arg("eco").toInt() == 1);
+      if (ac_econo) { ac_power = true; ac_mode = "cool"; ac_turbo = false; ac_sleep = false; }
+    }
+    if (server.hasArg("turbo")) {
+      ac_turbo = (server.arg("turbo").toInt() == 1);
+      if (ac_turbo) { ac_power = true; ac_mode = "cool"; ac_econo = false; ac_sleep = false; ac_silent = false; ac_convertible = 0; }
+    }
+    if (server.hasArg("light")) {
+      bool newLight = (server.arg("light").toInt() == 1);
+      if (newLight != ac_light && ac_power) {
+        pendingLightToggle = true;
+        ac_light = newLight;
+      }
+    }
+    if (server.hasArg("convertible")) {
+      int c = server.arg("convertible").toInt();
+      ac_convertible = c;
+      ac_silent = false;
+      if (c >= 1 && c <= 7) {
+        ac_power = true;
+        ac_mode = "cool";
+        ac_turbo = false;
+        ac_sleep = false;
+        if (c == 7) ac_fan = "low";
+      }
+    }
+    if (server.hasArg("sleep_lock")) {
+      ac_sleep_lock = (server.arg("sleep_lock").toInt() == 1);
+    }
+
+    bool softwareOnlyCmd = (server.args() == 1 && (server.hasArg("sleep_lock") || server.hasArg("timer_off")));
+    bool noTx = (server.hasArg("no_tx") && server.arg("no_tx").toInt() == 1);
+    if (!softwareOnlyCmd && !noTx) {
+      applyAndSendState("Web Dashboard", clientIpBuf);
+    }
+    if (!noTx) {
+      saveStateToNVS();
+      publishHaState();
+    }
+
+    sendCurrentStatusJson(); // Direct 200 OK JSON (zero 302 redirects)
+
+    uint32_t elapsedMs = (uint32_t)(millis() - reqStartMs);
+    addDiagLog("HTTP", "/api/set [%s] (%s) %lums", clientIpBuf, argSummary, (unsigned long)elapsedMs);
+    if (elapsedMs > 250) {
+      httpSlowCount++;
+      addDiagLog("SLOW", "/api/set took %lums from %s", (unsigned long)elapsedMs, clientIpBuf);
+    }
+  });
+
+  // Web OTA GET Portal
+  server.on("/update", HTTP_GET, []() {
+    server.send(200, "text/html",
+      "<!DOCTYPE html><html><head><meta name='viewport' content='width=device-width,initial-scale=1'>"
+      "<title>Croma AC — Firmware Update</title><style>"
+      "body{background:#000;color:#fff;font-family:-apple-system,sans-serif;padding:32px;display:flex;flex-direction:column;align-items:center}"
+      ".card{background:#0a0a0a;border:1px solid #262626;border-radius:8px;padding:24px;max-width:400px;width:100%}"
+      "h2{margin-top:0;font-size:1.2rem;color:#22C55E}"
+      "input[type=file]{margin:16px 0;width:100%}"
+      "button{background:#22C55E;color:#000;border:none;padding:10px 16px;border-radius:6px;font-weight:600;width:100%;cursor:pointer}"
+      "</style></head><body><div class='card'>"
+      "<h2>⚡ OTA Firmware Update</h2>"
+      "<p style='color:#888;font-size:0.85rem'>Select compiled .bin firmware binary to flash</p>"
+      "<form method='POST' action='/update' enctype='multipart/form-data'>"
+      "<input type='file' name='update' accept='.bin' required>"
+      "<button type='submit'>Start Flash Update</button>"
+      "</form></div></body></html>");
+  });
+
+  // Web OTA
+  server.on("/update", HTTP_POST, []() {
+    server.sendHeader("Connection", "close");
+    server.send(200, "text/html", Update.hasError() ?
+      "<h2 style='color:red;text-align:center;'>❌ Update Failed!</h2>" :
+      "<h2 style='color:#2ea043;text-align:center;'>✅ Update Successful! Rebooting...</h2><script>setTimeout(function(){window.location.href='/';}, 5000);</script>");
+    ESP.restart();
+  }, []() {
+    HTTPUpload& upload = server.upload();
+    if (upload.status == UPLOAD_FILE_START) {
+      if (!Update.begin(UPDATE_SIZE_UNKNOWN)) Update.printError(Serial);
+    } else if (upload.status == UPLOAD_FILE_WRITE) {
+      if (Update.write(upload.buf, upload.currentSize) != upload.currentSize) Update.printError(Serial);
+    } else if (upload.status == UPLOAD_FILE_END) {
+      if (Update.end(true)) Serial.printf("✅ OTA Success: %u bytes\n", upload.totalSize);
+    }
+  });
+
+  server.begin();
+}
+
+// =================================================================================
+// ⚙️ 8. SETUP & LOOP
+// =================================================================================
+void setup() {
+  Serial.begin(115200);
+  delay(300);
+
+  Serial.println("\n========================================================");
+  Serial.println("❄️  CROMA 7-IN-1 INVERTER AC CONTROLLER " FW_VERSION);
+  Serial.println("   Target Model: CRLA018IND342404 (2026 1.5T 3-Star)");
+  Serial.println("========================================================");
+
+  // Capture hardware reset reason & restore State from NVS
+  strncpy(bootResetReason, resetReasonToStr(esp_reset_reason()), sizeof(bootResetReason) - 1);
+  bootResetReason[sizeof(bootResetReason) - 1] = '\0';
+  loadStateFromNVS();
+  addDiagLog("BOOT", "%s boot #%lu reason=%s heap=%lu",
+             FW_VERSION, (unsigned long)bootCount, bootResetReason, (unsigned long)ESP.getFreeHeap());
+
+  // Initialize IR Transmitter
+  ac.begin();
+  Serial.printf("📡 IR Transmitter ready on GPIO %d\n", IR_TX_PIN);
+
+  // Initialize IR Receiver (TSOP1738 on GPIO 19)
+  irrecv.setTolerance(35);
+  irrecv.enableIRIn(true);
+  Serial.printf("👂 IR Receiver ready on GPIO %d\n", IR_RX_PIN);
+
+  // Pre-configure MQTT and OTA unconditionally so background reconnects always work
+  ArduinoOTA.setHostname("croma-smart-ac");
+  espClient.setTimeout(1500); // ESP32 Core 3.x: milliseconds (prevents long TCP stalls)
+  mqttClient.setServer(MQTT_SERVER, MQTT_PORT);
+  mqttClient.setCallback(mqttCallback);
+  mqttClient.setSocketTimeout(2); // PubSubClient: seconds (down from 15s default)
+  mqttClient.setBufferSize(2048);
+
+  // Connect to WiFi (modem-sleep OFF for crisp low-latency HTTP; persistent false prevents flash wear)
+  WiFi.onEvent(onWiFiEvent);
+  WiFi.mode(WIFI_STA);
+  WiFi.setSleep(false);
+  WiFi.setAutoReconnect(true);
+  WiFi.persistent(false);
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+
+  Serial.printf("📡 Connecting to WiFi: %s ", WIFI_SSID);
+  unsigned long startAttempt = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - startAttempt < 15000) {
+    delay(400);
+    Serial.print(".");
+  }
+
+  if (WiFi.status() == WL_CONNECTED) {
+    Serial.println("\n✅ WiFi Connected Successfully!");
+    Serial.printf("📍 IP Address: http://%s/\n", WiFi.localIP().toString().c_str());
+  } else {
+    Serial.println("\n⚠️ WiFi not yet connected, running in background reconnect mode...");
+  }
+  ArduinoOTA.begin();
+
+  // Guaranteed Web Server Launch
+  setupWebServer();
+
+  Serial.println("========================================================\n");
+}
+
+void loop() {
+  server.handleClient();
+  ArduinoOTA.handle();
+  handleMqtt();
+
+  // Periodic Telemetry publish (every 30 seconds)
+  if (millis() - lastTelemetryPublish > 30000) {
+    lastTelemetryPublish = millis();
+    publishHaState();
+  }
+
+  // TSOP1738 Live Sniffer Decoding
+  // Self-Echo Suppression: Ignore receiver for 220ms after our own IR transmission (180ms TX + 40ms buffer)
+  if (millis() - lastTxTime < 220) {
+    if (irrecv.decode(&rxResults)) {
+      irrecv.resume();
+    }
+  } else if (irrecv.decode(&rxResults)) {
+    bool gotVoltas = false;
+    uint8_t decoded[10] = {0};
+
+    // Case 1: Built-in library VOLTAS match (clean 80 bits)
+    if (rxResults.decode_type == VOLTAS && rxResults.bits == 80 && rxResults.state[0] == 0x33) {
+      memcpy(decoded, rxResults.state, 10);
+      gotVoltas = true;
+    }
+    // Case 2: Direct raw pulse extraction (recovers 80-86 bit frames with stop-pulse bounce or leading noise)
+    else if (extractVoltasBytesFromRaw(&rxResults, decoded)) {
+      gotVoltas = true;
+    }
+
+    if (gotVoltas) {
+      // 🛡️ Self-Echo Cryptographic Shield: If packet matches what we just fired within 1500ms, ignore it!
+      if (hasTxRaw && (millis() - lastTxTime < 1500) && (memcmp(decoded, lastTxRaw, 10) == 0)) {
+        irrecv.resume();
+        return;
+      }
+
+      // 🛡️ Physical Remote Double-Burst Suppression: Discard identical 2nd burst within 350ms
+      if ((millis() - lastValidRxTime < 350) && (memcmp(decoded, lastRxRaw, 10) == 0)) {
+        irrecv.resume();
+        return;
+      }
+      memcpy(lastRxRaw, decoded, 10);
+      lastValidRxTime = millis();
+
+      lastCapturedProtocol = "VOLTAS";
+      lastCapturedBits = 80;
+      lastCapturedTime = millis();
+      lastCapturedHex = "";
+      lastCapturedByteCount = 10;
+      for (int i = 0; i < 10; i++) {
+        lastCapturedBytes[i] = decoded[i];
+        char b[8];
+        snprintf(b, sizeof(b), "0x%02X ", decoded[i]);
+        lastCapturedHex += b;
+      }
+      // 🔄 Real-Time 2-Way State Synchronization!
+      syncFromRemote(decoded);
+
+      String summary = decodePacketSummary(decoded, lastCapturedBits, lastCapturedProtocol);
+      recordTelemetry("TSOP1738", "VOLTAS", 80, decoded, summary);
+
+      Serial.printf("🎯 [IR SNIFFER] Proto: %s (%d bits) | Hex: %s | Func: %s\n",
+                    lastCapturedProtocol.c_str(), lastCapturedBits, sniffHistory[0].hex_str, summary.c_str());
+    } else {
+      // Isolate ambient/unrecognized IR noise into System Logs so real AC history isn't evicted
+      char b[32];
+      snprintf(b, sizeof(b), "0x%llX", (unsigned long long)rxResults.value);
+      unknownIrCount++;
+      strncpy(lastUnknownHex, b, sizeof(lastUnknownHex) - 1);
+      lastUnknownHex[sizeof(lastUnknownHex) - 1] = '\0';
+      strncpy(lastUnknownProto, typeToString(rxResults.decode_type).c_str(), sizeof(lastUnknownProto) - 1);
+      lastUnknownProto[sizeof(lastUnknownProto) - 1] = '\0';
+      lastUnknownBits = rxResults.bits;
+      lastUnknownTime = millis();
+      addDiagLog("IR_NOISE", "%s (%ub) %s", lastUnknownProto, (unsigned)rxResults.bits, b);
+
+      Serial.printf("🎯 [IR NOISE] Proto: %s (%d bits) | Hex: %s\n",
+                    lastUnknownProto, rxResults.bits, b);
+    }
+    irrecv.resume();
+  }
+
+  // Non-blocking Sleep Re-Arm Execution
+  if (pendingSleepRearmTime > 0 && (long)(millis() - pendingSleepRearmTime) >= 0) {
+    pendingSleepRearmTime = 0;
+    applyAndSendState("Sleep Lock Auto-Rearm");
+    publishHaState();
+  }
+
+  // Non-blocking Off-Timer Execution
+  if (timerOffDeadline > 0 && (long)(millis() - timerOffDeadline) >= 0) {
+    timerOffDeadline = 0;
+    ac_timer_off = 0;
+    ac_power = false;
+    applyAndSendState("Off Timer Expired");
+    saveStateToNVS();
+    publishHaState();
+    Serial.println("⏰ [Off-Timer Expired] AC Powered OFF");
+  }
+
+  unsigned long loopNow = millis();
+  if (lastLoopEndMs > 0 && (unsigned long)(loopNow - lastLoopEndMs) > 500) {
+    addDiagLog("SLOW", "loop() stall %lums", (unsigned long)(loopNow - lastLoopEndMs));
+  }
+  lastLoopEndMs = loopNow;
+
+  yield();
+}

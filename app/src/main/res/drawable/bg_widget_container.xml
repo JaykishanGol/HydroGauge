@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Layer 1: Full-perimeter diagonal (135°) shining glass border matched to exact system widget corner radius -->
+    <item>
+        <shape android:shape="rectangle">
+            <corners android:radius="@dimen/widget_outer_radius" />
+            <gradient
+                android:angle="135"
+                android:centerColor="#4DFFFFFF"
+                android:endColor="#B8FFFFFF"
+                android:startColor="#CCFFFFFF"
+                android:type="linear" />
+        </shape>
+    </item>
+
+    <!-- Layer 2: Cross-diagonal (45°) corner sheen illuminating top-right & bottom-left corners equally -->
+    <item>
+        <shape android:shape="rectangle">
+            <corners android:radius="@dimen/widget_outer_radius" />
+            <gradient
+                android:angle="45"
+                android:centerColor="#00FFFFFF"
+                android:endColor="#99FFFFFF"
+                android:startColor="#99FFFFFF"
+                android:type="linear" />
+        </shape>
+    </item>
+
+    <!-- Layer 3: Inner true OLED obsidian surface inset by 1.5dp with matching corner radius so all 4 corners shine cleanly -->
+    <item
+        android:bottom="1.5dp"
+        android:left="1.5dp"
+        android:right="1.5dp"
+        android:top="1.5dp">
+        <shape android:shape="rectangle">
+            <corners android:radius="@dimen/widget_outer_radius" />
+            <gradient
+                android:angle="315"
+                android:centerColor="#FF070707"
+                android:endColor="#FF0D0D0D"
+                android:startColor="#FF111111"
+                android:type="linear" />
+        </shape>
+    </item>
+</layer-list>

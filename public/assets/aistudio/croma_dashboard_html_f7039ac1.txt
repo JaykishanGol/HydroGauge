@@ -1,0 +1,1546 @@
+#pragma once
+#include <Arduino.h>
+
+const char PROGMEM DASHBOARD_HTML[] = R"rawliteral(
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<meta name="theme-color" content="#000000">
+<meta name="mobile-web-app-capable" content="yes">
+<title>Croma 7-in-1 Inverter AC</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<style>
+
+  * { margin:0; padding:0; box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  
+  :root {
+    --bg: #000000;
+    --card: #080808;
+    --surface-hover: #141414;
+    --border: #262626;
+    --border-boundary: #6B6B6B;
+    --text-primary: #FFFFFF;
+    --text-secondary: #A3A3A3;
+    --text-muted: #737373;
+    --health: #22C55E;
+    --danger: #EF4444;
+    --danger-solid: #DC2626;
+    --radius-lg: 8px;
+    --radius-md: 6px;
+    --radius-sm: 4px;
+    --font-ui: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  }
+  
+  body {
+    background-color: var(--bg);
+    color: var(--text-primary);
+    font-family: var(--font-ui);
+    min-height: 100vh;
+    padding: 24px 16px 48px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  .container {
+    width: 100%;
+    max-width: 960px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+
+  /* HEADER */
+  header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 8px 0;
+    gap: 12px;
+  }
+
+  .brand {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .brand h1 {
+    font-family: var(--font-ui);
+    font-size: 1.25rem;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    color: var(--text-primary);
+    line-height: 1.2;
+  }
+
+  .brand p {
+    font-family: var(--font-ui);
+    font-size: 0.8125rem;
+    font-weight: 500;
+    color: var(--text-muted);
+    line-height: 1.3;
+  }
+
+  .header-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 12px;
+    border-radius: var(--radius-sm);
+    font-family: var(--font-ui);
+    font-size: 0.75rem;
+    font-weight: 600;
+    background: #141414;
+    border: 1px solid var(--border);
+    color: var(--text-secondary);
+  }
+
+  .badge-health {
+    color: var(--health);
+    border-color: rgba(34, 197, 94, 0.35);
+  }
+
+  .badge-power-chip {
+    background: rgba(34, 197, 94, 0.08);
+    border: 1px solid rgba(34, 197, 94, 0.3);
+    color: #4ADE80;
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    font-weight: 700;
+    transition: all 0.25s ease;
+  }
+  .badge-power-chip.standby {
+    background: #141414;
+    border-color: var(--border);
+    color: var(--text-muted);
+  }
+  .badge-power-chip.high {
+    background: rgba(245, 158, 11, 0.1);
+    border-color: rgba(245, 158, 11, 0.4);
+    color: #FBBF24;
+  }
+
+  .dot-pulse {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background-color: currentColor;
+    box-shadow: 0 0 8px currentColor;
+  }
+
+  /* GRID HERO */
+  .grid-hero {
+    display: grid;
+    grid-template-columns: 320px 1fr;
+    gap: 16px;
+  }
+
+  /* CARDS */
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    padding: 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+
+  .card-label {
+    font-family: var(--font-ui);
+    font-size: 0.75rem;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    color: var(--text-muted);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+
+  /* THERMOSTAT DISPLAY */
+  .thermo-box {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 20px 0 16px;
+    gap: 18px;
+  }
+
+  .temp-readout {
+    display: flex;
+    align-items: baseline;
+    justify-content: center;
+    font-family: var(--font-ui);
+  }
+
+  .temp-val {
+    font-family: var(--font-ui);
+    font-size: 5.5rem;
+    font-weight: 800;
+    line-height: 1;
+    letter-spacing: -2px;
+    color: var(--text-primary);
+    transition: color 0.2s ease-out;
+  }
+
+  .temp-val.dimmed {
+    color: var(--text-muted);
+  }
+
+  .temp-unit {
+    font-family: var(--font-ui);
+    font-size: 1.5rem;
+    font-weight: 500;
+    color: var(--text-muted);
+    margin-left: 4px;
+  }
+
+  .temp-steppers {
+    display: flex;
+    gap: 12px;
+    width: 100%;
+  }
+
+  .btn-step {
+    flex: 1;
+    height: 48px;
+    border-radius: var(--radius-md);
+    background: #141414;
+    border: 1px solid var(--border-boundary);
+    color: var(--text-primary);
+    font-family: var(--font-ui);
+    font-size: 1.25rem;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    touch-action: manipulation;
+    user-select: none;
+    -webkit-user-select: none;
+    transition: background 0.15s ease-out, border-color 0.15s ease-out;
+  }
+
+  .btn-step:hover {
+    background: var(--surface-hover);
+    border-color: var(--text-primary);
+  }
+
+  .btn-step:active {
+    transform: scale(0.98);
+  }
+
+  /* SEGMENTED POWER ROCKER CONTROL */
+  .segmented-power {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 4px;
+    background: #141414;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    padding: 3px;
+    width: 100%;
+    height: 48px;
+  }
+
+  .power-seg {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    border: none;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text-muted);
+    font-family: var(--font-ui);
+    font-size: 0.875rem;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    cursor: pointer;
+    transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  .power-seg:hover:not(.active) {
+    background: var(--surface-hover);
+    color: var(--text-secondary);
+  }
+
+  .power-seg .seg-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background-color: currentColor;
+    opacity: 0.35;
+    transition: all 0.2s;
+  }
+
+  /* When ON is Active: Solid Emerald Green */
+  .power-seg.seg-on.active {
+    background: #22C55E;
+    color: #000000;
+    font-weight: 700;
+    box-shadow: 0 2px 10px rgba(34, 197, 94, 0.35);
+  }
+
+  .power-seg.seg-on.active .seg-dot {
+    opacity: 1;
+    background-color: #000000;
+    box-shadow: 0 0 6px rgba(0, 0, 0, 0.4);
+  }
+
+  /* When OFF is Active: Solid Crimson Red */
+  .power-seg.seg-off.active {
+    background: #DC2626;
+    color: #FFFFFF;
+    font-weight: 700;
+    box-shadow: 0 2px 10px rgba(220, 38, 38, 0.35);
+  }
+
+  .power-seg.seg-off.active .seg-dot {
+    opacity: 1;
+    background-color: #FFFFFF;
+    box-shadow: 0 0 6px rgba(255, 255, 255, 0.8);
+  }
+
+  /* CONTROL GROUPS & RESPONSIVE GRIDS */
+  .control-group {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .grid-modes {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 8px;
+  }
+
+  .grid-fans {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 8px;
+  }
+
+  .grid-presets {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 8px;
+  }
+
+  .grid-convertible {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 8px;
+  }
+
+  #conv-7 {
+    grid-column: span 2;
+  }
+
+  .grid-utilities {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+
+  /* SMART SLEEP GUARDIAN TOGGLE */
+  .sleep-lock-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    background: #141414;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    padding: 10px 14px;
+    cursor: pointer;
+    transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  .sleep-lock-bar:hover {
+    background: var(--surface-hover);
+    border-color: rgba(255, 255, 255, 0.15);
+  }
+
+  .sleep-lock-info {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .sleep-lock-title {
+    font-size: 0.8125rem;
+    font-weight: 600;
+    color: var(--text-primary);
+  }
+
+  .sleep-lock-sub {
+    font-size: 0.6875rem;
+    color: var(--text-muted);
+  }
+
+  .toggle-pill {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 9999px;
+    font-size: 0.75rem;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--text-muted);
+    transition: all 0.2s;
+  }
+
+  .toggle-pill .pill-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: currentColor;
+    opacity: 0.4;
+  }
+
+  .toggle-pill.active {
+    background: #22C55E;
+    color: #000000;
+    box-shadow: 0 2px 8px rgba(34, 197, 94, 0.35);
+  }
+
+  .toggle-pill.active .pill-dot {
+    opacity: 1;
+    background: #000000;
+  }
+
+  .btn-chip {
+    width: 100%;
+    height: 42px;
+    border-radius: var(--radius-md);
+    background: #141414;
+    border: 1px solid var(--border);
+    color: var(--text-secondary);
+    font-family: var(--font-ui);
+    font-size: 0.8125rem;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    cursor: pointer;
+    transition: all 0.15s ease-out;
+  }
+
+  .btn-chip:hover {
+    background: var(--surface-hover);
+    border-color: var(--border-boundary);
+    color: var(--text-primary);
+  }
+
+  .btn-chip.active {
+    background: var(--text-primary);
+    color: var(--bg);
+    border-color: var(--text-primary);
+    font-weight: 700;
+  }
+
+  .btn-chip.active svg {
+    stroke: var(--bg);
+  }
+
+  /* ICON SPECS */
+  svg.icon {
+    width: 16px;
+    height: 16px;
+    stroke: currentColor;
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    fill: none;
+    flex-shrink: 0;
+  }
+
+  /* TELEMETRY SNIFFER LOG */
+  .telemetry-card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    padding: 16px 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .table-wrapper {
+    width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .stream-table {
+    width: 100%;
+    min-width: 620px;
+    border-collapse: collapse;
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+  }
+
+  .stream-table th {
+    text-align: left;
+    padding: 6px 8px;
+    color: var(--text-muted);
+    font-size: 0.6875rem;
+    font-weight: 500;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .stream-table td {
+    padding: 8px;
+    border-bottom: 1px solid #141414;
+    color: var(--text-secondary);
+  }
+
+  .stream-table tr:first-child td {
+    color: var(--text-primary);
+    font-weight: 600;
+  }
+
+  .tag-source {
+    display: inline-block;
+    padding: 2px 6px;
+    border-radius: var(--radius-sm);
+    font-size: 0.625rem;
+    background: #141414;
+    border: 1px solid var(--border);
+    color: var(--text-muted);
+  }
+  .tag-source.src-web {
+    background: rgba(34, 197, 94, 0.12);
+    border-color: rgba(34, 197, 94, 0.35);
+    color: #22C55E;
+    font-weight: 600;
+  }
+  .tag-source.src-ha {
+    background: rgba(59, 130, 246, 0.12);
+    border-color: rgba(59, 130, 246, 0.35);
+    color: #60A5FA;
+    font-weight: 600;
+  }
+  .tag-source.src-timer {
+    background: rgba(245, 158, 11, 0.12);
+    border-color: rgba(245, 158, 11, 0.35);
+    color: #F59E0B;
+    font-weight: 600;
+  }
+
+  .tag-func {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 8px;
+    border-radius: var(--radius-sm);
+    font-size: 0.6875rem;
+    font-weight: 600;
+    font-family: var(--font-ui);
+    background: rgba(255, 255, 255, 0.05);
+    color: var(--text-primary);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    white-space: nowrap;
+  }
+
+  .tag-func.func-conv {
+    background: rgba(59, 130, 246, 0.15);
+    color: #93c5fd;
+    border-color: rgba(59, 130, 246, 0.35);
+  }
+
+  .tag-func.func-silent {
+    background: rgba(168, 85, 247, 0.15);
+    color: #d8b4fe;
+    border-color: rgba(168, 85, 247, 0.35);
+  }
+
+  .tag-func.func-off {
+    background: rgba(239, 68, 68, 0.15);
+    color: #fca5a5;
+    border-color: rgba(239, 68, 68, 0.35);
+  }
+
+  .tag-func.func-unknown {
+    background: rgba(234, 179, 8, 0.15);
+    color: #fde047;
+    border-color: rgba(234, 179, 8, 0.35);
+  }
+
+  .tag-ip {
+    display: inline-block;
+    margin-left: 5px;
+    padding: 1px 5px;
+    border-radius: var(--radius-sm);
+    font-size: 0.625rem;
+    color: var(--text-muted);
+    background: #0d0d0d;
+    border: 1px solid #222;
+    font-weight: 400;
+  }
+
+  /* INLINE COMMAND STATUS TOAST (VISUAL ONLY) */
+  .cmd-toast {
+    display: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 14px;
+    border-radius: var(--radius-md);
+    font-size: 0.8125rem;
+    font-weight: 600;
+    border: 1px solid var(--border);
+    background: #111;
+    color: var(--text-primary);
+  }
+  .cmd-toast.show { display: flex; }
+  .cmd-toast.toast-warn {
+    background: rgba(245, 158, 11, 0.12);
+    border-color: rgba(245, 158, 11, 0.45);
+    color: #FCD34D;
+  }
+  .cmd-toast.toast-err {
+    background: rgba(239, 68, 68, 0.14);
+    border-color: rgba(239, 68, 68, 0.5);
+    color: #FCA5A5;
+  }
+
+  /* TELEMETRY / DIAGNOSTIC LOG TABS */
+  .log-header-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .log-tabs {
+    display: inline-flex;
+    gap: 4px;
+    background: #0e0e0e;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    padding: 3px;
+  }
+  .log-tab-btn {
+    background: transparent;
+    border: none;
+    color: var(--text-muted);
+    font-family: var(--font-ui);
+    font-size: 0.75rem;
+    font-weight: 600;
+    padding: 5px 10px;
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    transition: all 0.15s ease;
+  }
+  .log-tab-btn.active {
+    background: #1f1f1f;
+    color: var(--text-primary);
+  }
+  .log-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .log-mini-btn {
+    background: #111;
+    border: 1px solid var(--border);
+    color: var(--text-secondary);
+    font-family: var(--font-mono);
+    font-size: 0.6875rem;
+    padding: 4px 8px;
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    text-decoration: none;
+  }
+  .log-mini-btn:hover {
+    border-color: var(--border-boundary);
+    color: var(--text-primary);
+  }
+  .diag-summary {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 4px;
+  }
+  .diag-pill {
+    font-family: var(--font-mono);
+    font-size: 0.6875rem;
+    padding: 3px 8px;
+    border-radius: var(--radius-sm);
+    background: #0f0f0f;
+    border: 1px solid #222;
+    color: var(--text-secondary);
+  }
+  .tag-cat {
+    display: inline-block;
+    padding: 2px 6px;
+    border-radius: var(--radius-sm);
+    font-size: 0.625rem;
+    font-weight: 600;
+    border: 1px solid var(--border);
+    background: #141414;
+    color: var(--text-secondary);
+  }
+  .tag-cat.cat-BOOT { color: #93C5FD; border-color: rgba(59,130,246,0.4); background: rgba(59,130,246,0.12); }
+  .tag-cat.cat-WIFI { color: #FCD34D; border-color: rgba(245,158,11,0.4); background: rgba(245,158,11,0.12); }
+  .tag-cat.cat-MQTT { color: #C4B5FD; border-color: rgba(168,85,247,0.4); background: rgba(168,85,247,0.12); }
+  .tag-cat.cat-HTTP { color: #86EFAC; border-color: rgba(34,197,94,0.4); background: rgba(34,197,94,0.12); }
+  .tag-cat.cat-SLOW { color: #FCA5A5; border-color: rgba(239,68,68,0.45); background: rgba(239,68,68,0.14); }
+  .tag-cat.cat-IR_NOISE { color: #A3A3A3; border-color: #333; background: #141414; }
+
+  /* MOBILE SPECIFIC BREAKPOINT (<480px) */
+  @media (max-width: 768px) {
+    .grid-hero { grid-template-columns: 1fr; }
+  }
+
+  @media (max-width: 480px) {
+    body {
+      padding: 14px 12px 36px;
+    }
+    .container {
+      gap: 12px;
+    }
+    header {
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 10px;
+    }
+    .brand h1 {
+      font-size: 1.1875rem;
+    }
+    .header-actions {
+      width: 100%;
+      justify-content: flex-start;
+      gap: 8px;
+    }
+    .card {
+      padding: 16px 12px;
+      gap: 14px;
+    }
+    .thermo-box {
+      padding: 14px 0 10px;
+      gap: 14px;
+    }
+    .temp-val {
+      font-size: 4.75rem;
+    }
+    .btn-step {
+      height: 52px;
+      font-size: 1.35rem;
+    }
+    .segmented-power {
+      height: 48px;
+    }
+    /* 2x2 Grid for Presets & Louvers on Mobile */
+    .grid-presets {
+      grid-template-columns: repeat(2, 1fr);
+      gap: 8px;
+    }
+    /* 2x2 Grid for Modes on Mobile */
+    .grid-modes {
+      grid-template-columns: repeat(2, 1fr);
+      gap: 8px;
+    }
+    /* Balanced Grid for 7-in-1 Tonnage (C1-C6 in 2 cols, C7 spans full row) */
+    .grid-convertible {
+      grid-template-columns: repeat(2, 1fr);
+      gap: 6px;
+    }
+    #conv-7 {
+      grid-column: span 2;
+    }
+    .grid-utilities {
+      grid-template-columns: 1fr;
+      gap: 8px;
+    }
+    .btn-chip {
+      height: 42px;
+      font-size: 0.8125rem;
+    }
+    .telemetry-card {
+      padding: 14px 12px;
+    }
+  }
+</style>
+</head>
+<body>
+
+<div class="container">
+  <!-- HEADER -->
+  <header>
+    <div class="brand">
+      <h1>Croma 7-in-1 Inverter AC</h1>
+      <p id="txt-version-subtitle">ESP32 Protocol v4.15-stable • Precision IR Blaster</p>
+    </div>
+    <div class="header-actions">
+      <div class="badge badge-power-chip" id="badge-power" title="Live Power Consumption (Tapo P110)">
+        <span class="dot-pulse" id="dot-power"></span>
+        <span id="txt-power-watts">-- W</span>
+      </div>
+      <div class="badge badge-health">
+        <span class="dot-pulse"></span>
+        <span id="txt-status">Online</span>
+      </div>
+      <div class="badge">
+        <span id="txt-rssi">-55 dBm</span>
+      </div>
+    </div>
+  </header>
+
+  <div class="cmd-toast" id="cmd-toast" role="alert" aria-live="polite">
+    <span id="cmd-toast-msg"></span>
+  </div>
+
+  <!-- MAIN HERO GRID -->
+  <div class="grid-hero">
+    <!-- LEFT: THERMOSTAT DIAL & POWER -->
+    <div class="card">
+      <div class="card-label">
+        <span>Temperature Setpoint</span>
+        <span id="txt-mode-label" style="font-family:var(--font-ui);font-weight:700;">Cool</span>
+      </div>
+
+      <div class="thermo-box">
+        <div class="temp-readout">
+          <span class="temp-val" id="val-temp">24</span>
+          <span class="temp-unit">°C</span>
+        </div>
+
+        <div class="temp-steppers">
+          <button class="btn-step" onclick="changeTemp(-1)" title="Temperature Down">
+            <svg class="icon" viewBox="0 0 24 24"><path d="M5 12h14"/></svg>
+          </button>
+          <button class="btn-step" onclick="changeTemp(1)" title="Temperature Up">
+            <svg class="icon" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <!-- SEGMENTED ROCKER SWITCH -->
+      <div class="segmented-power" role="group" aria-label="AC Power Switch">
+        <button class="power-seg seg-on" onclick="setPower(true)" id="seg-on" title="Turn AC ON">
+          <span class="seg-dot"></span>
+          <span>ON</span>
+        </button>
+        <button class="power-seg seg-off" onclick="setPower(false)" id="seg-off" title="Turn AC OFF">
+          <span class="seg-dot"></span>
+          <span>OFF</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- RIGHT: CONTROLS & MODES -->
+    <div class="card">
+      <!-- OPERATION MODES (3 Columns) -->
+      <div class="control-group">
+        <div class="card-label"><span>Operation Mode</span></div>
+        <div class="grid-modes">
+          <button class="btn-chip" id="mode-cool" onclick="setMode('cool')">
+            <svg class="icon" viewBox="0 0 24 24"><path d="M12 2v20M2 12h20M4.93 4.93l14.14 14.14M19.07 4.93L4.93 19.07"/></svg>
+            <span>Cool</span>
+          </button>
+          <button class="btn-chip" id="mode-dry" onclick="setMode('dry')">
+            <svg class="icon" viewBox="0 0 24 24"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/></svg>
+            <span>Dry</span>
+          </button>
+          <button class="btn-chip" id="mode-fan" onclick="setMode('fan')">
+            <svg class="icon" viewBox="0 0 24 24"><path d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zm0 0a4 4 0 1 0 0 8 4 4 0 0 0 0-8zm0 0a4 4 0 1 0-8 0 4 4 0 0 0 8 0zm0 0a4 4 0 1 0 8 0 4 4 0 0 0-8 0z"/></svg>
+            <span>Fan</span>
+          </button>
+          <button class="btn-chip" id="mode-auto" onclick="setMode('auto')">
+            <svg class="icon" viewBox="0 0 24 24"><path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/></svg>
+            <span>Auto</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- FAN SPEED (4 Columns) -->
+      <div class="control-group">
+        <div class="card-label"><span>Fan Speed</span></div>
+        <div class="grid-fans">
+          <button class="btn-chip" id="fan-auto" onclick="setFan('auto')">Auto</button>
+          <button class="btn-chip" id="fan-low" onclick="setFan('low')">Low</button>
+          <button class="btn-chip" id="fan-medium" onclick="setFan('medium')">Med</button>
+          <button class="btn-chip" id="fan-high" onclick="setFan('high')">High</button>
+        </div>
+      </div>
+
+      <!-- PRESETS & LOUVERS (Balanced 2x2 on Mobile) -->
+      <div class="control-group">
+        <div class="card-label"><span>Presets & Louvers</span></div>
+        <div class="grid-presets">
+          <button class="btn-chip" id="feat-turbo" onclick="togglePreset('turbo')">
+            <svg class="icon" viewBox="0 0 24 24"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
+            <span>Turbo</span>
+          </button>
+          <button class="btn-chip" id="feat-eco" onclick="togglePreset('eco')">
+            <svg class="icon" viewBox="0 0 24 24"><path d="M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.48 19 2c1 2 2 4.18 2 8 0 5.5-4.78 10-10 10z"/></svg>
+            <span>Eco</span>
+          </button>
+          <button class="btn-chip" id="feat-sleep" onclick="togglePreset('sleep')">
+            <svg class="icon" viewBox="0 0 24 24"><path d="M2 4v16M2 8h18a2 2 0 0 1 2 2v10M2 17h20M6 8v9"/></svg>
+            <span>Sleep</span>
+          </button>
+          <button class="btn-chip" id="feat-swing-v" onclick="toggleSwingV()">
+            <svg class="icon" viewBox="0 0 24 24"><path d="M12 3v18M8 7l4-4 4 4M8 17l4 4 4-4"/></svg>
+            <span>V. Swing</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- 7-IN-1 CONVERTIBLE TONNAGE (Complete 7 Modes) -->
+      <div class="control-group">
+        <div class="card-label"><span>7-in-1 Convertible Tonnage</span></div>
+        <div class="grid-convertible">
+          <button class="btn-chip" id="conv-1" onclick="setConvertible(1)">C1 (40%)</button>
+          <button class="btn-chip" id="conv-2" onclick="setConvertible(2)">C2 (60%)</button>
+          <button class="btn-chip" id="conv-3" onclick="setConvertible(3)">C3 (80%)</button>
+          <button class="btn-chip" id="conv-4" onclick="setConvertible(4)">C4 (100%)</button>
+          <button class="btn-chip" id="conv-5" onclick="setConvertible(5)">C5 (110%)</button>
+          <button class="btn-chip" id="conv-6" onclick="setConvertible(6)">C6 (120%)</button>
+          <button class="btn-chip" id="conv-7" onclick="setConvertible(7)">Silent (C7)</button>
+        </div>
+      </div>
+
+      <!-- SMART UTILITIES: SLEEP GUARDIAN & INDOOR LED DISPLAY -->
+      <div class="control-group">
+        <div class="card-label"><span>System Utilities</span></div>
+        <div class="grid-utilities">
+          <div class="sleep-lock-bar" onclick="toggleSleepLock()" id="sleep-lock-box" title="Auto-Restore Sleep if remote changes temperature in bed">
+            <div class="sleep-lock-info">
+              <span class="sleep-lock-title">Sleep Guardian</span>
+              <span class="sleep-lock-sub">Auto-restore Sleep on temp change</span>
+            </div>
+            <div class="toggle-pill active" id="pill-sleep-lock">
+              <span class="pill-dot"></span>
+              <span id="txt-sleep-lock">ON</span>
+            </div>
+          </div>
+
+          <div class="sleep-lock-bar" onclick="toggleLight()" id="light-box" title="Toggle indoor AC hidden LED display">
+            <div class="sleep-lock-info">
+              <span class="sleep-lock-title">Panel Display</span>
+              <span class="sleep-lock-sub">Indoor unit LED temperature readout</span>
+            </div>
+            <div class="toggle-pill active" id="pill-light">
+              <span class="pill-dot"></span>
+              <span id="txt-light">ON</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 2-WAY SNIFFER TELEMETRY & DIAGNOSTICS -->
+  <div class="telemetry-card">
+    <div class="log-header-bar">
+      <div class="log-tabs" role="tablist">
+        <button class="log-tab-btn active" id="tab-btn-commands" onclick="switchLogTab('commands')">AC Commands</button>
+        <button class="log-tab-btn" id="tab-btn-logs" onclick="switchLogTab('logs')">System Logs</button>
+      </div>
+      <div class="log-actions">
+        <span id="txt-last-sync" style="font-family:var(--font-mono);font-size:0.6875rem;color:var(--text-muted);">Awaiting Packet</span>
+        <button class="log-mini-btn" id="btn-refresh-logs" onclick="fetchDiagLogs()" style="display:none;">Refresh</button>
+        <a class="log-mini-btn" id="link-raw-logs" href="/api/logs" target="_blank" style="display:none;">Raw JSON</a>
+      </div>
+    </div>
+
+    <div id="panel-commands">
+      <div class="table-wrapper">
+        <table class="stream-table">
+          <thead>
+            <tr>
+              <th>Source / IP</th>
+              <th>Protocol</th>
+              <th>Hex Packet (10 Bytes)</th>
+              <th>Decoded Function</th>
+              <th style="text-align:right;">Time</th>
+            </tr>
+          </thead>
+          <tbody id="stream-rows">
+            <tr>
+              <td><span class="tag-source">SYSTEM</span></td>
+              <td>VOLTAS</td>
+              <td>Waiting for first command...</td>
+              <td><span class="tag-func">Ready</span></td>
+              <td style="text-align:right;">Startup</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div id="panel-logs" style="display:none;">
+      <div class="diag-summary" id="diag-summary">
+        <span class="diag-pill">Loading diagnostics...</span>
+      </div>
+      <div class="table-wrapper">
+        <table class="stream-table">
+          <thead>
+            <tr>
+              <th style="width:95px;">Category</th>
+              <th>Event Details</th>
+              <th style="text-align:right;width:105px;">Time</th>
+            </tr>
+          </thead>
+          <tbody id="diag-rows">
+            <tr>
+              <td><span class="tag-cat">INFO</span></td>
+              <td>Click Refresh to load /api/logs</td>
+              <td style="text-align:right;">--</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+let state = {
+  power: false,
+  temp: 24,
+  mode: 'cool',
+  fan: 'auto',
+  swing_v: true,
+  turbo: false,
+  econo: false,
+  sleep: false,
+  silent: false,
+  convertible: 0,
+  sleep_lock: true,
+  light: true
+};
+
+function setOnlineStatus(isOnline) {
+  const statusTxt = document.getElementById('txt-status');
+  const badge = statusTxt ? statusTxt.parentElement : null;
+  if (!statusTxt || !badge) return;
+
+  statusTxt.innerText = isOnline ? 'Online' : 'Offline';
+  badge.classList.toggle('badge-health', isOnline);
+  badge.style.color = isOnline ? 'var(--health)' : 'var(--danger)';
+  badge.style.borderColor = isOnline ? 'rgba(34, 197, 94, 0.35)' : 'rgba(239, 68, 68, 0.35)';
+}
+
+function applyServerData(data) {
+  state.power = data.power;
+  if (Date.now() >= tempAdjustingUntil) {
+    state.temp = data.temp;
+  }
+  state.mode = data.mode;
+  state.fan = data.fan;
+  state.swing_v = data.swing_v;
+  state.turbo = data.turbo;
+  state.econo = data.econo;
+  state.sleep = data.sleep;
+  state.silent = !!data.silent;
+  state.convertible = data.convertible || 0;
+  state.sleep_lock = (data.sleep_lock !== false);
+  state.light = (data.light !== false);
+  if (data.rssi !== undefined) document.getElementById('txt-rssi').innerText = data.rssi + ' dBm';
+  if (data.source) document.getElementById('txt-last-sync').innerText = 'Last: ' + data.source;
+  if (data.version) {
+    const sub = document.getElementById('txt-version-subtitle');
+    if (sub) sub.innerText = 'ESP32 Protocol ' + data.version + ' • Precision IR Blaster';
+  }
+  if (data.power_watts !== undefined) {
+    state.power_watts = data.power_watts;
+    const badgePwr = document.getElementById('badge-power');
+    const txtPwr = document.getElementById('txt-power-watts');
+    const dotPwr = document.getElementById('dot-power');
+    if (badgePwr && txtPwr) {
+      const w = parseFloat(data.power_watts);
+      txtPwr.innerText = '⚡ ' + (w < 10 ? w.toFixed(1) : Math.round(w)) + ' W';
+      badgePwr.classList.remove('standby', 'high');
+      if (w <= 3.0) {
+        badgePwr.classList.add('standby');
+        if (dotPwr) dotPwr.style.display = 'none';
+      } else if (w >= 850) {
+        badgePwr.classList.add('high');
+        if (dotPwr) dotPwr.style.display = 'inline-block';
+      } else {
+        if (dotPwr) dotPwr.style.display = 'inline-block';
+      }
+    }
+  }
+  setOnlineStatus(true);
+  updateUI();
+}
+
+function updateUI() {
+  const tempEl = document.getElementById('val-temp');
+  tempEl.innerText = state.temp;
+  tempEl.classList.toggle('dimmed', !state.power);
+
+  const modeLabel = document.getElementById('txt-mode-label');
+  if (state.power) {
+    modeLabel.innerText = state.mode.charAt(0).toUpperCase() + state.mode.slice(1);
+    modeLabel.style.color = '#22C55E';
+  } else {
+    modeLabel.innerText = 'Off';
+    modeLabel.style.color = '#EF4444';
+  }
+
+  // Segmented Power Rocker
+  document.getElementById('seg-on').classList.toggle('active', state.power);
+  document.getElementById('seg-off').classList.toggle('active', !state.power);
+
+  // Mode chips
+  ['cool', 'dry', 'fan', 'auto'].forEach(m => {
+    const el = document.getElementById('mode-' + m);
+    if (el) {
+      el.classList.toggle('active', state.power && state.mode === m);
+      el.style.opacity = state.power ? '1' : '0.4';
+    }
+  });
+
+  // Fan chips
+  ['auto', 'low', 'medium', 'high'].forEach(f => {
+    const el = document.getElementById('fan-' + f);
+    if (el) {
+      el.classList.toggle('active', state.fan === f);
+      el.style.opacity = state.power ? '1' : '0.4';
+    }
+  });
+
+  // Features
+  const fTurbo = document.getElementById('feat-turbo');
+  const fEco = document.getElementById('feat-eco');
+  const fSleep = document.getElementById('feat-sleep');
+  const fSwing = document.getElementById('feat-swing-v');
+
+  fTurbo.classList.toggle('active', state.turbo);
+  fEco.classList.toggle('active', state.econo);
+  fSleep.classList.toggle('active', state.sleep);
+  fSwing.classList.toggle('active', state.swing_v);
+
+  [fTurbo, fEco, fSleep, fSwing].forEach(el => {
+    el.style.opacity = state.power ? '1' : '0.4';
+  });
+
+  // Convertible (also highlights Silent if state.silent is active)
+  for (let i = 1; i <= 7; i++) {
+    const el = document.getElementById('conv-' + i);
+    if (el) {
+      const isActive = (i === 7) ? (state.convertible === 7 || state.silent) : (state.convertible === i);
+      el.classList.toggle('active', isActive);
+      el.style.opacity = state.power ? '1' : '0.4';
+    }
+  }
+
+  // Smart Sleep Lock Toggle Pill
+  const pillLock = document.getElementById('pill-sleep-lock');
+  const txtLock = document.getElementById('txt-sleep-lock');
+  if (pillLock && txtLock) {
+    const isLockOn = (state.sleep_lock !== false);
+    pillLock.classList.toggle('active', isLockOn);
+    txtLock.innerText = isLockOn ? 'ON' : 'OFF';
+  }
+
+  // Indoor Panel Display Light Pill
+  const pillLight = document.getElementById('pill-light');
+  const txtLight = document.getElementById('txt-light');
+  if (pillLight && txtLight) {
+    const isLightOn = (state.light !== false);
+    pillLight.classList.toggle('active', isLightOn);
+    txtLight.innerText = isLightOn ? 'ON' : 'OFF';
+    pillLight.style.opacity = state.power ? '1' : '0.4';
+    pillLight.style.pointerEvents = state.power ? 'auto' : 'none';
+  }
+}
+
+let userInteractingUntil = 0;
+let tempAdjustingUntil = 0;
+let inFlightRequests = 0;
+let pollInFlight = false;
+let pollTickCount = 0;
+let cmdSeq = 0;
+let lastProcessedSeq = 0;
+let activeLogTab = 'commands';
+let toastHideTimer = null;
+
+function escHtml(s) {
+  return String(s == null ? '' : s)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function formatAge(sec) {
+  sec = Math.max(0, parseInt(sec, 10) || 0);
+  if (sec < 60) return sec + 's ago';
+  if (sec < 3600) return Math.floor(sec / 60) + 'm ' + (sec % 60) + 's ago';
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  return h + 'h ' + m + 'm ago';
+}
+
+function showToast(msg, type, autoHideMs) {
+  const el = document.getElementById('cmd-toast');
+  const txt = document.getElementById('cmd-toast-msg');
+  if (!el || !txt) return;
+  if (toastHideTimer) { clearTimeout(toastHideTimer); toastHideTimer = null; }
+  txt.innerText = msg;
+  el.className = 'cmd-toast show ' + (type === 'warn' ? 'toast-warn' : 'toast-err');
+  if (autoHideMs > 0) {
+    toastHideTimer = setTimeout(hideToast, autoHideMs);
+  }
+}
+
+function hideToast() {
+  const el = document.getElementById('cmd-toast');
+  if (el) el.className = 'cmd-toast';
+  if (toastHideTimer) { clearTimeout(toastHideTimer); toastHideTimer = null; }
+}
+
+function fetchWithTimeout(url, timeoutMs) {
+  const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+  const tid = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+  const opts = { cache: 'no-store' };
+  if (ctrl) opts.signal = ctrl.signal;
+  return fetch(url, opts).finally(() => { if (tid) clearTimeout(tid); });
+}
+
+function switchLogTab(tab) {
+  activeLogTab = tab;
+  document.getElementById('tab-btn-commands').classList.toggle('active', tab === 'commands');
+  document.getElementById('tab-btn-logs').classList.toggle('active', tab === 'logs');
+  document.getElementById('panel-commands').style.display = (tab === 'commands') ? '' : 'none';
+  document.getElementById('panel-logs').style.display = (tab === 'logs') ? '' : 'none';
+  document.getElementById('btn-refresh-logs').style.display = (tab === 'logs') ? '' : 'none';
+  document.getElementById('link-raw-logs').style.display = (tab === 'logs') ? '' : 'none';
+  if (tab === 'logs') {
+    fetchDiagLogs();
+  } else {
+    fetchSniffer(true);
+  }
+}
+
+function fetchState(force) {
+  if (!force && (document.hidden || Date.now() < userInteractingUntil || inFlightRequests > 0)) {
+    return Promise.resolve(false);
+  }
+  return fetchWithTimeout('/api/status', 2500)
+    .then(r => {
+      if (!r.ok) throw new Error('HTTP error ' + r.status);
+      return r.json();
+    })
+    .then(data => {
+      if (!force && (Date.now() < userInteractingUntil || inFlightRequests > 0)) return true;
+      applyServerData(data);
+      return true;
+    })
+    .catch(() => {
+      setOnlineStatus(false);
+      return false;
+    });
+}
+
+function fetchSniffer(force) {
+  if (!force && (document.hidden || activeLogTab !== 'commands' || Date.now() < userInteractingUntil || inFlightRequests > 0)) {
+    return Promise.resolve();
+  }
+  return fetchWithTimeout('/api/sniffer', 2500)
+    .then(r => {
+      if (!r.ok) throw new Error('HTTP error ' + r.status);
+      return r.json();
+    })
+    .then(data => {
+      if (data.history && data.history.length > 0) {
+        let html = '';
+        data.history.forEach(h => {
+          let funcText = h.func || 'Normal Run';
+          let badgeClass = 'tag-func';
+          if (funcText.includes('C1') || funcText.includes('C2') || funcText.includes('C3') || funcText.includes('C4') || funcText.includes('C5') || funcText.includes('C6') || funcText.includes('C7')) {
+            badgeClass += ' func-conv';
+          } else if (funcText.includes('Silent')) {
+            badgeClass += ' func-silent';
+          } else if (funcText.includes('OFF')) {
+            badgeClass += ' func-off';
+          } else if (h.proto === 'UNKNOWN') {
+            badgeClass += ' func-unknown';
+          }
+          let src = h.source || 'TSOP1738';
+          let srcClass = 'tag-source';
+          if (src.includes('Web')) srcClass += ' src-web';
+          else if (src.includes('Home') || src.includes('HA')) srcClass += ' src-ha';
+          else if (src.includes('Timer')) srcClass += ' src-timer';
+          let ipTag = h.client ? '<span class="tag-ip">' + escHtml(h.client) + '</span>' : '';
+
+          html += '<tr>' +
+            '<td><span class="' + srcClass + '">' + escHtml(src) + '</span>' + ipTag + '</td>' +
+            '<td>' + escHtml(h.proto) + '</td>' +
+            '<td>' + escHtml(h.hex) + '</td>' +
+            '<td><span class="' + badgeClass + '">' + escHtml(funcText) + '</span></td>' +
+            '<td style="text-align:right;">' + formatAge(h.age_sec) + '</td>' +
+            '</tr>';
+        });
+        document.getElementById('stream-rows').innerHTML = html;
+      }
+      if (data.unknown_ir_count > 0) {
+        const syncEl = document.getElementById('txt-last-sync');
+        if (syncEl && !syncEl.innerText.includes('Noise:')) {
+          syncEl.title = 'Filtered ambient IR glitches: ' + data.unknown_ir_count;
+        }
+      }
+    })
+    .catch(() => {});
+}
+
+function fetchDiagLogs() {
+  return fetchWithTimeout('/api/logs', 3000)
+    .then(r => {
+      if (!r.ok) throw new Error('HTTP error ' + r.status);
+      return r.json();
+    })
+    .then(data => {
+      const sumEl = document.getElementById('diag-summary');
+      if (sumEl) {
+        const upH = (data.uptime_sec / 3600).toFixed(1);
+        const heapKb = Math.round((data.free_heap || 0) / 1024);
+        sumEl.innerHTML =
+          '<span class="diag-pill">Boot #' + escHtml(data.boot_count) + ' (' + escHtml(data.reset_reason) + ')</span>' +
+          '<span class="diag-pill">Up ' + upH + 'h</span>' +
+          '<span class="diag-pill">Heap ' + heapKb + ' KB</span>' +
+          '<span class="diag-pill">WiFi Drops: ' + escHtml(data.wifi_drops) + '</span>' +
+          '<span class="diag-pill">MQTT Drops: ' + escHtml(data.mqtt_drops) + '</span>' +
+          '<span class="diag-pill">Slow HTTP: ' + escHtml(data.http_slow_count) + '</span>' +
+          '<span class="diag-pill">IR Noise: ' + escHtml(data.unknown_ir_count) + '</span>';
+      }
+      const rowsEl = document.getElementById('diag-rows');
+      if (rowsEl && Array.isArray(data.logs)) {
+        if (data.logs.length === 0) {
+          rowsEl.innerHTML = '<tr><td colspan="3">No diagnostic events yet.</td></tr>';
+        } else {
+          let html = '';
+          data.logs.forEach(item => {
+            const cat = item.cat || 'INFO';
+            html += '<tr>' +
+              '<td><span class="tag-cat cat-' + escHtml(cat) + '">' + escHtml(cat) + '</span></td>' +
+              '<td>' + escHtml(item.msg) + '</td>' +
+              '<td style="text-align:right;">' + formatAge(item.age_sec) + '</td>' +
+              '</tr>';
+          });
+          rowsEl.innerHTML = html;
+        }
+      }
+    })
+    .catch(() => {
+      const rowsEl = document.getElementById('diag-rows');
+      if (rowsEl) rowsEl.innerHTML = '<tr><td colspan="3" style="color:var(--danger);">Failed to fetch /api/logs (timeout or offline)</td></tr>';
+    });
+}
+
+function sendCmd(params) {
+  userInteractingUntil = Math.max(userInteractingUntil, Date.now() + 2500);
+  const seq = ++cmdSeq;
+  const query = new URLSearchParams(params).toString();
+  const canRetry = (params.light === undefined); // Never auto-retry momentary light toggle
+  inFlightRequests++;
+
+  const attempt = (isRetry) => fetchWithTimeout('/api/set?' + query, 3500)
+    .then(r => {
+      if (!r.ok) throw new Error('HTTP error ' + r.status);
+      return r.json();
+    })
+    .catch(err => {
+      if (!isRetry && canRetry && seq === cmdSeq) {
+        showToast('Connection hiccup — retrying command...', 'warn', 0);
+        return new Promise(res => setTimeout(res, 400)).then(() => attempt(true));
+      }
+      throw err;
+    });
+
+  attempt(false)
+    .then(data => {
+      if (seq >= lastProcessedSeq) {
+        lastProcessedSeq = seq;
+        hideToast();
+        applyServerData(data);
+        if (activeLogTab === 'logs') fetchDiagLogs();
+        else fetchSniffer(true);
+      }
+    })
+    .catch(() => {
+      setOnlineStatus(false);
+      showToast('Command failed — ESP32 did not respond. Re-syncing state...', 'err', 5000);
+      userInteractingUntil = 0;
+      tempAdjustingUntil = 0;
+      fetchState(true);
+    })
+    .finally(() => {
+      inFlightRequests = Math.max(0, inFlightRequests - 1);
+    });
+}
+
+let tempDebounceTimer = null;
+function changeTemp(delta) {
+  let newTemp = state.temp + delta;
+  if (newTemp >= 16 && newTemp <= 30) {
+    state.temp = newTemp;
+    state.power = true;
+    tempAdjustingUntil = Date.now() + 2500;
+    userInteractingUntil = Date.now() + 2500;
+    updateUI();
+    if (tempDebounceTimer) clearTimeout(tempDebounceTimer);
+    tempDebounceTimer = setTimeout(() => {
+      sendCmd({ temp: state.temp, power: '1' });
+    }, 300);
+  }
+}
+
+function setPower(on) {
+  state.power = on;
+  updateUI();
+  sendCmd({ power: on ? '1' : '0' });
+}
+
+function setMode(m) {
+  state.mode = m;
+  state.power = true;
+  if (m !== 'cool') {
+    state.sleep = false;
+    state.econo = false;
+    state.convertible = 0;
+    state.silent = false;
+  }
+  updateUI();
+  sendCmd({ mode: m, power: '1' });
+}
+
+function setFan(f) {
+  state.fan = f;
+  state.silent = false;
+  state.turbo = false;
+  if (state.convertible === 7) state.convertible = 0;
+  updateUI();
+  const p = { fan: f };
+  if (state.power) p.power = '1';
+  sendCmd(p);
+}
+
+function togglePreset(p) {
+  const key = (p === 'eco') ? 'econo' : p;
+  const val = !state[key];
+  state[key] = val;
+  if (p === 'turbo' && val) {
+    state.power = true;
+    state.mode = 'cool';
+    state.econo = false;
+    state.sleep = false;
+    state.silent = false;
+    state.convertible = 0;
+  }
+  if (p === 'eco' && val) {
+    state.power = true;
+    state.mode = 'cool';
+    state.turbo = false;
+    state.sleep = false;
+    state.silent = false;
+  }
+  if (p === 'sleep' && val) {
+    state.power = true;
+    state.mode = 'cool';
+    state.turbo = false;
+    state.econo = false;
+    state.silent = false;
+    state.convertible = 0;
+  }
+  updateUI();
+  const params = { [p]: val ? '1' : '0' };
+  if (val && state.power) params.power = '1';
+  sendCmd(params);
+}
+
+// FIX: Send 'swing' to match croma_smart_remote.ino /api/set handler
+function toggleSwingV() {
+  state.swing_v = !state.swing_v;
+  updateUI();
+  const p = { swing: state.swing_v ? '1' : '0' };
+  if (state.power) p.power = '1';
+  sendCmd(p);
+}
+
+// FIX: Allow toggling Convertible mode back to 0 (Off) when clicking the active chip
+function setConvertible(level) {
+  const next = (state.convertible === level) ? 0 : level;
+  state.convertible = next;
+  state.silent = false;
+  if (next >= 1 && next <= 7) {
+    state.power = true;
+    state.mode = 'cool';
+    state.turbo = false;
+    state.sleep = false;
+    if (next === 7) state.fan = 'low';
+  }
+  updateUI();
+  const p = { convertible: next };
+  if (next >= 1) p.power = '1';
+  sendCmd(p);
+}
+
+function toggleSleepLock() {
+  let val = !(state.sleep_lock !== false);
+  state.sleep_lock = val;
+  updateUI();
+  sendCmd({ sleep_lock: val ? '1' : '0' });
+}
+
+function toggleLight() {
+  if (!state.power) return;
+  let val = !(state.light !== false);
+  state.light = val;
+  updateUI();
+  sendCmd({ light: val ? '1' : '0' });
+}
+
+function pollTick(force) {
+  if (pollInFlight) return;
+  if (!force && (document.hidden || inFlightRequests > 0 || Date.now() < userInteractingUntil)) return;
+  pollInFlight = true;
+  pollTickCount++;
+  const needSniffer = (activeLogTab === 'commands') && (force || (pollTickCount % 2 === 0));
+  fetchState(force)
+    .then(ok => {
+      if (ok && needSniffer) return fetchSniffer(force);
+    })
+    .finally(() => {
+      pollInFlight = false;
+    });
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) {
+    pollTick(true);
+  }
+});
+
+pollTick(true);
+setInterval(() => pollTick(false), 1500);
+</script>
+</body>
+</html>
+
+)rawliteral";
